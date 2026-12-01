@@ -33,46 +33,34 @@ jobs:
 
           if [ -z "$SETTINGS" ]; then
             echo "Gradle settings file not found"
-            find repaired -type f -name "settings.gradle*"
             exit 1
           fi
 
           PROJECT_DIR=$(dirname "$SETTINGS")
-          echo "Project directory: $PROJECT_DIR"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-      - name: Locate app Gradle file
+      - name: Create JVM compatibility fix
         run: |
-          echo "Searching for app Gradle files..."
+          cat > repaired/force-jvm17.init.gradle <<'EOF'
+          allprojects {
+              afterEvaluate { project ->
+                  def androidExt = project.extensions.findByName("android")
 
-          find "$PROJECT_DIR" -type f \( -path "*/app/build.gradle" -o -path "*/app/build.gradle.kts" \)
+                  if (androidExt != null) {
+                      androidExt.compileOptions.sourceCompatibility = JavaVersion.VERSION_17
+                      androidExt.compileOptions.targetCompatibility = JavaVersion.VERSION_17
+                  }
 
-          FILE=$(find "$PROJECT_DIR" -type f \( -path "*/app/build.gradle" -o -path "*/app/build.gradle.kts" \) | head -n 1)
+                  project.tasks.configureEach { task ->
+                      if (task.name.toLowerCase().contains("kotlin") && task.hasProperty("kotlinOptions")) {
+                          task.kotlinOptions.jvmTarget = "17"
+                      }
+                  }
+              }
+          }
+          EOF
 
-          if [ -z "$FILE" ]; then
-            echo "App Gradle file not found"
-            find "$PROJECT_DIR" -type f -name "build.gradle*"
-            exit 1
-          fi
-
-          echo "Found: $FILE"
-          echo "APP_GRADLE_FILE=$FILE" >> "$GITHUB_ENV"
-
-      - name: Fix Java and Kotlin compatibility
-        run: |
-          FILE="$APP_GRADLE_FILE"
-
-          echo "Fixing Java target in: $FILE"
-
-          sed -i \
-            -e 's/VERSION_1_8/VERSION_17/g' \
-            -e 's/VERSION_8/VERSION_17/g' \
-            -e 's/"1\.8"/"17"/g' \
-            -e "s/'1\.8'/'17'/g" \
-            "$FILE"
-
-          echo "Updated Java settings:"
-          grep -nE 'VERSION_|sourceCompatibility|targetCompatibility|jvmTarget' "$FILE" || true
+          echo "JVM 17 compatibility fix created."
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -90,7 +78,10 @@ jobs:
 
       - name: Build APK
         run: |
-          gradle --no-daemon -p "$PROJECT_DIR" :app:assembleDebug
+          gradle --no-daemon \
+            --init-script repaired/force-jvm17.init.gradle \
+            -p "$PROJECT_DIR" \
+            :app:assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
