@@ -40,9 +40,9 @@ jobs:
 
       - name: Extract project ZIP
         run: |
-          mkdir -p extracted/alarrab_v2_source
-          unzip -q alarrab_v2_source.zip -d extracted/alarrab_v2_source
-          find extracted/alarrab_v2_source -maxdepth 4 -type f | head -80
+          mkdir -p extracted
+          unzip -q alarrab_v2_source.zip -d extracted
+          test -f extracted/alarrab_v2_source/settings.gradle.kts
 
       - name: Build debug APK
         run: |
@@ -54,4 +54,3 @@ jobs:
           name: alarrab-v2-debug-apk
           path: extracted/alarrab_v2_source/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-
