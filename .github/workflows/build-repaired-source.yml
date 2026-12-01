@@ -1,3 +1,4 @@
+
 name: Build Repaired AlArrab APK
 
 on:
@@ -27,19 +28,51 @@ jobs:
         run: |
           mkdir repaired
           unzip -q alarrab-accounting-repair-source.zip -d repaired
-          PROJECT_DIR=$(find repaired -name settings.gradle.kts -printf '%h\n' | head -n 1)
-          test -n "$PROJECT_DIR"
+
+          SETTINGS=$(find repaired -type f \( -name settings.gradle.kts -o -name settings.gradle \) | head -n 1)
+
+          if [ -z "$SETTINGS" ]; then
+            echo "Gradle settings file not found"
+            find repaired -type f -name "settings.gradle*"
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$SETTINGS")
+          echo "Project directory: $PROJECT_DIR"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Locate app Gradle file
+        run: |
+          echo "Searching for app Gradle files..."
+
+          find "$PROJECT_DIR" -type f \( -path "*/app/build.gradle" -o -path "*/app/build.gradle.kts" \)
+
+          FILE=$(find "$PROJECT_DIR" -type f \( -path "*/app/build.gradle" -o -path "*/app/build.gradle.kts" \) | head -n 1)
+
+          if [ -z "$FILE" ]; then
+            echo "App Gradle file not found"
+            find "$PROJECT_DIR" -type f -name "build.gradle*"
+            exit 1
+          fi
+
+          echo "Found: $FILE"
+          echo "APP_GRADLE_FILE=$FILE" >> "$GITHUB_ENV"
 
       - name: Fix Java and Kotlin compatibility
         run: |
-          FILE="$PROJECT_DIR/app/build.gradle.kts"
-          if [ ! -f "$FILE" ]; then
-            FILE="$PROJECT_DIR/app/build.gradle"
-          fi
-          test -f "$FILE"
-          sed -i 's/JavaVersion.VERSION_1_8/JavaVersion.VERSION_17/g' "$FILE"
-          grep -n "VERSION_17" "$FILE"
+          FILE="$APP_GRADLE_FILE"
+
+          echo "Fixing Java target in: $FILE"
+
+          sed -i \
+            -e 's/VERSION_1_8/VERSION_17/g' \
+            -e 's/VERSION_8/VERSION_17/g' \
+            -e 's/"1\.8"/"17"/g' \
+            -e "s/'1\.8'/'17'/g" \
+            "$FILE"
+
+          echo "Updated Java settings:"
+          grep -nE 'VERSION_|sourceCompatibility|targetCompatibility|jvmTarget' "$FILE" || true
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -56,7 +89,8 @@ jobs:
         uses: android-actions/setup-android@v4
 
       - name: Build APK
-        run: gradle --no-daemon -p "$PROJECT_DIR" :app:assembleDebug
+        run: |
+          gradle --no-daemon -p "$PROJECT_DIR" :app:assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
