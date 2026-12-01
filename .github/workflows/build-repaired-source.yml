@@ -26,26 +26,27 @@ jobs:
 
       - name: Extract project
         run: |
-          mkdir repaired
+          mkdir -p repaired
           unzip -q alarrab-accounting-repair-source.zip -d repaired
 
-          SETTINGS=$(find repaired -type f \( -name settings.gradle.kts -o -name settings.gradle \) | head -n 1)
+          SETTINGS=$(find "$GITHUB_WORKSPACE/repaired" -type f \( -name settings.gradle.kts -o -name settings.gradle \) | head -n 1)
 
           if [ -z "$SETTINGS" ]; then
             echo "Gradle settings file not found"
+            find "$GITHUB_WORKSPACE/repaired" -type f -name "settings.gradle*"
             exit 1
           fi
 
           PROJECT_DIR=$(dirname "$SETTINGS")
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Project directory: $PROJECT_DIR"
 
       - name: Create JVM compatibility fix
         run: |
-          cat > repaired/force-jvm17.init.gradle <<'EOF'
+          cat > "$GITHUB_WORKSPACE/force-jvm17.init.gradle" <<'EOF'
           allprojects {
               afterEvaluate { project ->
                   def androidExt = project.extensions.findByName("android")
-
                   if (androidExt != null) {
                       androidExt.compileOptions.sourceCompatibility = JavaVersion.VERSION_17
                       androidExt.compileOptions.targetCompatibility = JavaVersion.VERSION_17
@@ -60,7 +61,8 @@ jobs:
           }
           EOF
 
-          echo "JVM 17 compatibility fix created."
+          test -f "$GITHUB_WORKSPACE/force-jvm17.init.gradle"
+          echo "JVM compatibility script created."
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -79,7 +81,7 @@ jobs:
       - name: Build APK
         run: |
           gradle --no-daemon \
-            --init-script repaired/force-jvm17.init.gradle \
+            --init-script "$GITHUB_WORKSPACE/force-jvm17.init.gradle" \
             -p "$PROJECT_DIR" \
             :app:assembleDebug
 
