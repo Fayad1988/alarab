@@ -1,3 +1,4 @@
+
 name: Build AlArrab V2 APK
 
 on:
@@ -29,7 +30,9 @@ jobs:
           gradle-version: '8.9'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: ''
 
       - name: Install Android SDK packages
         run: |
@@ -39,7 +42,7 @@ jobs:
         run: |
           mkdir -p extracted/alarrab_v2_source
           unzip -q alarrab_v2_source.zip -d extracted/alarrab_v2_source
-          find extracted/alarrab_v2_source -maxdepth 3 -type f | head -80
+          find extracted/alarrab_v2_source -maxdepth 4 -type f | head -80
 
       - name: Build debug APK
         run: |
@@ -51,3 +54,4 @@ jobs:
           name: alarrab-v2-debug-apk
           path: extracted/alarrab_v2_source/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
