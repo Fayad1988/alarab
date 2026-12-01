@@ -43,6 +43,47 @@ jobs:
           mkdir -p extracted
           unzip -q alarrab_v2_source.zip -d extracted
           test -f extracted/alarrab_v2_source/settings.gradle.kts
+          test -f extracted/alarrab_v2_source/app/build.gradle.kts
+
+      - name: Fix Java and Kotlin JVM targets
+        working-directory: extracted/alarrab_v2_source
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          p = Path("app/build.gradle.kts")
+          s = p.read_text()
+
+          java_pattern = r'(?m)^(\s*)sourceCompatibility\s*=\s*JavaVersion\.VERSION_1_8'
+          s, n1 = re.subn(
+              java_pattern,
+              r'\1sourceCompatibility = JavaVersion.VERSION_17',
+              s
+          )
+
+          target_pattern = r'(?m)^(\s*)targetCompatibility\s*=\s*JavaVersion\.VERSION_1_8'
+          s, n2 = re.subn(
+              target_pattern,
+              r'\1targetCompatibility = JavaVersion.VERSION_17',
+              s
+          )
+
+          kotlin_pattern = r'(?m)^(\s*)jvmTarget\s*=\s*"1\.8"'
+          s, n3 = re.subn(
+              kotlin_pattern,
+              r'\1jvmTarget = "17"',
+              s
+          )
+
+          if n1 == 0 and n2 == 0 and n3 == 0:
+              print("No matching Java/Kotlin 1.8 settings found.")
+              print(s)
+              raise SystemExit("Could not safely apply JVM target fix.")
+
+          p.write_text(s)
+          print(f"Updated settings: Java source={n1}, Java target={n2}, Kotlin={n3}")
+          PY
 
       - name: Build debug APK
         run: |
