@@ -56,9 +56,9 @@ jobs:
 
           anchor = "    compileSdk = 35"
           if anchor not in s:
-              raise SystemExit("Could not find compileSdk setting.")
+              raise SystemExit("compileSdk setting not found")
 
-          if "sourceCompatibility = JavaVersion.VERSION_17" not in s:
+          if "compileOptions {" not in s:
               s = s.replace(
                   anchor,
                   anchor + """
@@ -69,20 +69,19 @@ jobs:
                   1
               )
 
-          kotlin_config = """
+          kotlin_config = '''
           tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
               kotlinOptions {
                   jvmTarget = "17"
               }
           }
-          """
+          '''
 
-          if "jvmTarget = \\"17\\"" not in s:
+          if 'jvmTarget = "17"' not in s:
               s += "\n" + kotlin_config
 
           p.write_text(s)
-          print("Java and Kotlin JVM target set to 17.")
-          print(p.read_text())
+          print("Java and Kotlin configured for JVM 17")
           PY
 
       - name: Build debug APK
