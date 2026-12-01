@@ -31,6 +31,16 @@ jobs:
           test -n "$PROJECT_DIR"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
+      - name: Fix Java and Kotlin compatibility
+        run: |
+          FILE="$PROJECT_DIR/app/build.gradle.kts"
+          if [ ! -f "$FILE" ]; then
+            FILE="$PROJECT_DIR/app/build.gradle"
+          fi
+          test -f "$FILE"
+          sed -i 's/JavaVersion.VERSION_1_8/JavaVersion.VERSION_17/g' "$FILE"
+          grep -n "VERSION_17" "$FILE"
+
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
