@@ -1,0 +1,57 @@
+
+name: Build Repaired AlArrab APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "alarrab-accounting-repair-source.zip"
+      - ".github/workflows/build-repaired-source.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check repair archive
+        run: |
+          test -f alarrab-accounting-repair-source.zip
+          unzip -t alarrab-accounting-repair-source.zip
+
+      - name: Extract project
+        run: |
+          mkdir repaired
+          unzip -q alarrab-accounting-repair-source.zip -d repaired
+          PROJECT_DIR=$(find repaired -name settings.gradle.kts -printf '%h\n' | head -n 1)
+          test -n "$PROJECT_DIR"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Build APK
+        run: gradle --no-daemon -p "$PROJECT_DIR" :app:assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: alarrab-repaired-debug-apk
+          path: "**/build/outputs/apk/debug/*.apk"
+          if-no-files-found: error
