@@ -1,0 +1,33 @@
+
+name: Inspect AlArrab Source
+
+on:
+  push:
+    paths:
+      - '.github/workflows/inspect-alarrab-source.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Extract source project
+        run: |
+          mkdir -p extracted
+          unzip -q alarrab_v2_source.zip -d extracted
+          test -f extracted/alarrab_v2_source/app/build.gradle.kts
+          find extracted/alarrab_v2_source -type f -print | sort
+
+      - name: Upload extracted source
+        uses: actions/upload-artifact@v4
+        with:
+          name: alarrab-source-for-review
+          path: extracted/alarrab_v2_source/
+          if-no-files-found: error
