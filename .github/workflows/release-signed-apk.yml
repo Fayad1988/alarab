@@ -41,8 +41,36 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
+      - name: Create Java 17 compatibility script
+        shell: bash
+        run: |
+          cat > "$GITHUB_WORKSPACE/force-jvm17.init.gradle" <<'EOF'
+          allprojects {
+              afterEvaluate { project ->
+                  def androidExt = project.extensions.findByName("android")
+                  if (androidExt != null) {
+                      androidExt.compileOptions.sourceCompatibility =
+                          JavaVersion.VERSION_17
+                      androidExt.compileOptions.targetCompatibility =
+                          JavaVersion.VERSION_17
+                  }
+
+                  tasks.configureEach { task ->
+                      if (task.name.toLowerCase().contains("kotlin") &&
+                          task.hasProperty("kotlinOptions")) {
+                          task.kotlinOptions.jvmTarget = "17"
+                      }
+                  }
+              }
+          }
+          EOF
+
       - name: Build release
-        run: gradle --no-daemon -p "$PROJECT_DIR" :app:assembleRelease
+        run: |
+          gradle --no-daemon \
+            --init-script "$GITHUB_WORKSPACE/force-jvm17.init.gradle" \
+            -p "$PROJECT_DIR" \
+            :app:assembleRelease
 
       - name: Sign and verify APK
         env:
