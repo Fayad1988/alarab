@@ -1,0 +1,86 @@
+
+name: Build and Sign AlArrab APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Extract source
+        run: |
+          set -e
+          unzip -t alarrab-source-with-premium-icon-2026-12-02.zip
+          mkdir source
+          unzip -q alarrab-source-with-premium-icon-2026-12-02.zip -d source
+          SETTINGS=$(find source -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)
+          test -n "$SETTINGS"
+          PROJECT_DIR=$(dirname "$SETTINGS")
+          test -d "$PROJECT_DIR/app"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Build release
+        run: gradle --no-daemon -p "$PROJECT_DIR" :app:assembleRelease
+
+      - name: Sign and verify APK
+        env:
+          ALARRAB_KEYSTORE_BASE64: ${{ secrets.ALARRAB_KEYSTORE_BASE64 }}
+          ALARRAB_KEYSTORE_PASSWORD: ${{ secrets.ALARRAB_KEYSTORE_PASSWORD }}
+          ALARRAB_KEY_ALIAS: ${{ secrets.ALARRAB_KEY_ALIAS }}
+          ALARRAB_KEY_PASSWORD: ${{ secrets.ALARRAB_KEY_PASSWORD }}
+        run: |
+          set -e
+          test -n "$ALARRAB_KEYSTORE_BASE64"
+          test -n "$ALARRAB_KEYSTORE_PASSWORD"
+          test -n "$ALARRAB_KEY_ALIAS"
+          test -n "$ALARRAB_KEY_PASSWORD"
+
+          printf '%s' "$ALARRAB_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/alarrab.jks"
+
+          APK=$(find "$PROJECT_DIR/app/build/outputs/apk/release" -type f -name "*.apk" -print -quit)
+          test -n "$APK"
+
+          BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          mkdir -p output
+
+          "$BUILD_TOOLS/zipalign" -f -v 4 "$APK" output/alarrab-aligned.apk
+
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$RUNNER_TEMP/alarrab.jks" \
+            --ks-key-alias "$ALARRAB_KEY_ALIAS" \
+            --ks-pass env:ALARRAB_KEYSTORE_PASSWORD \
+            --key-pass env:ALARRAB_KEY_PASSWORD \
+            --out output/AlArrab-release-signed.apk \
+            output/alarrab-aligned.apk
+
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs output/AlArrab-release-signed.apk
+
+      - name: Upload signed APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AlArrab-release-signed-apk
+          path: output/AlArrab-release-signed.apk
+          if-no-files-found: error
+          retention-days: 30
