@@ -1,3 +1,5 @@
+
+
 name: Inspect AlArrab Source
 
 on:
@@ -17,37 +19,32 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract original AlArrab source
+      - name: Extract updated source
         shell: bash
         run: |
-          set -e
+          set -euo pipefail
+          ZIP='alarrab-source-with-premium-icon-2026-12-02(2).zip'
+          test -f "$ZIP"
+          unzip -t "$ZIP"
           mkdir -p extracted
-          unzip -q alarrab-source-with-premium-icon-2026-12-02.zip -d extracted
-
-          PROJECT_DIR="$(find extracted -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit | xargs -r dirname)"
-
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "ERROR: Gradle project was not found."
-            exit 1
-          fi
-
-          if [ ! -d "$PROJECT_DIR/app" ]; then
-            echo "ERROR: App module was not found."
-            exit 1
-          fi
-
+          unzip -q "$ZIP" -d extracted
+          SETTINGS="$(find extracted -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
+          test -n "$SETTINGS"
+          PROJECT_DIR="$(dirname "$SETTINGS")"
+          test -d "$PROJECT_DIR/app"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Source project found: $PROJECT_DIR"
 
       - name: List source files
+        shell: bash
         run: |
           find "$PROJECT_DIR" -type f -print | sort > source-files.txt
           cat source-files.txt
 
-      - name: Upload source project
+      - name: Upload updated source for review
         uses: actions/upload-artifact@v4
         with:
-          name: alarrab-original-source-for-review
+          name: alarrab-updated-source-for-review
           path: |
             ${{ env.PROJECT_DIR }}
             source-files.txt
