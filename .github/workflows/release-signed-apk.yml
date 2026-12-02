@@ -18,9 +18,9 @@ jobs:
       - name: Extract source
         run: |
           set -e
-          unzip -t alarrab-source-with-premium-icon-2026-12-02.zip
+          unzip -t 'alarrab-source-with-premium-icon-2026-12-02(2).zip'
           mkdir source
-          unzip -q alarrab-source-with-premium-icon-2026-12-02.zip -d source
+          unzip -q 'alarrab-source-with-premium-icon-2026-12-02(2).zip' -d source
           SETTINGS=$(find source -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)
           test -n "$SETTINGS"
           PROJECT_DIR=$(dirname "$SETTINGS")
@@ -54,7 +54,6 @@ jobs:
                       androidExt.compileOptions.targetCompatibility =
                           JavaVersion.VERSION_17
                   }
-
                   tasks.configureEach { task ->
                       if (task.name.toLowerCase().contains("kotlin") &&
                           task.hasProperty("kotlinOptions")) {
@@ -84,17 +83,12 @@ jobs:
           test -n "$ALARRAB_KEYSTORE_PASSWORD"
           test -n "$ALARRAB_KEY_ALIAS"
           test -n "$ALARRAB_KEY_PASSWORD"
-
           printf '%s' "$ALARRAB_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/alarrab.jks"
-
           APK=$(find "$PROJECT_DIR/app/build/outputs/apk/release" -type f -name "*.apk" -print -quit)
           test -n "$APK"
-
           BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
           mkdir -p output
-
           "$BUILD_TOOLS/zipalign" -f -v 4 "$APK" output/alarrab-aligned.apk
-
           "$BUILD_TOOLS/apksigner" sign \
             --ks "$RUNNER_TEMP/alarrab.jks" \
             --ks-key-alias "$ALARRAB_KEY_ALIAS" \
@@ -102,7 +96,6 @@ jobs:
             --key-pass env:ALARRAB_KEY_PASSWORD \
             --out output/AlArrab-release-signed.apk \
             output/alarrab-aligned.apk
-
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs output/AlArrab-release-signed.apk
 
       - name: Upload signed APK
