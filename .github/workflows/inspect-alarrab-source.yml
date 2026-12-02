@@ -1,11 +1,10 @@
-
 name: Inspect AlArrab Source
 
 on:
+  workflow_dispatch:
   push:
     paths:
       - '.github/workflows/inspect-alarrab-source.yml'
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -15,19 +14,42 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract source project
+      - name: Extract original AlArrab source
+        shell: bash
         run: |
+          set -e
           mkdir -p extracted
-          unzip -q alarrab_v2_source.zip -d extracted
-          test -f extracted/alarrab_v2_source/app/build.gradle.kts
-          find extracted/alarrab_v2_source -type f -print | sort
+          unzip -q alarrab-source-with-premium-icon-2026-12-02.zip -d extracted
 
-      - name: Upload extracted source
+          PROJECT_DIR="$(find extracted -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit | xargs -r dirname)"
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: Gradle project was not found."
+            exit 1
+          fi
+
+          if [ ! -d "$PROJECT_DIR/app" ]; then
+            echo "ERROR: App module was not found."
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Source project found: $PROJECT_DIR"
+
+      - name: List source files
+        run: |
+          find "$PROJECT_DIR" -type f -print | sort > source-files.txt
+          cat source-files.txt
+
+      - name: Upload source project
         uses: actions/upload-artifact@v4
         with:
-          name: alarrab-source-for-review
-          path: extracted/alarrab_v2_source/
+          name: alarrab-original-source-for-review
+          path: |
+            ${{ env.PROJECT_DIR }}
+            source-files.txt
           if-no-files-found: error
+          retention-days: 7
