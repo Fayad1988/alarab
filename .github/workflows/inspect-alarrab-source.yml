@@ -1,13 +1,8 @@
 
-
-
-name: Inspect AlArrab Source
+name: Inspect AlArrab Phase 1 Source
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - '.github/workflows/inspect-alarrab-source.yml'
 
 permissions:
   contents: read
@@ -20,48 +15,36 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract fixed AlArrab source
+      - name: Extract Phase 1 source
         shell: bash
         run: |
           set -euo pipefail
 
-          ZIP='alarrab-source-fixed-funding-2026-12-03.zip'
+          ZIP='alarrab-dashboard-reports-phase1-2026-12-03.zip'
 
-          echo "Checking source archive: $ZIP"
           test -f "$ZIP"
           unzip -t "$ZIP"
 
-          mkdir -p extracted
+          mkdir extracted
           unzip -q "$ZIP" -d extracted
 
           SETTINGS="$(find extracted -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
-
-          if [ -z "$SETTINGS" ]; then
-            echo "ERROR: Gradle settings file not found."
-            exit 1
-          fi
+          test -n "$SETTINGS"
 
           PROJECT_DIR="$(dirname "$SETTINGS")"
-
-          if [ ! -d "$PROJECT_DIR/app" ]; then
-            echo "ERROR: Android app module not found."
-            exit 1
-          fi
+          test -d "$PROJECT_DIR/app"
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Source project found: $PROJECT_DIR"
 
       - name: List source files
-        shell: bash
         run: |
-          set -euo pipefail
           find "$PROJECT_DIR" -type f -print | sort > source-files.txt
           cat source-files.txt
 
-      - name: Upload updated source for review
+      - name: Upload source for repair
         uses: actions/upload-artifact@v4
         with:
-          name: alarrab-fixed-source-for-review
+          name: alarrab-source-for-final-repair
           path: |
             ${{ env.PROJECT_DIR }}
             source-files.txt
