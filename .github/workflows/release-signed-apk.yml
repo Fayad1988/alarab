@@ -1,5 +1,3 @@
-
-
 name: Build and Sign AlArrab APK
 
 on:
@@ -16,13 +14,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Extract AlArrab Phase 1 source
+      - name: Extract updated AlArrab source
         shell: bash
         run: |
-          set -e
-          SOURCE_ZIP='alarrab-dashboard-reports-phase1-2026-12-03.zip'
+          set -euo pipefail
 
-          echo "Checking source archive..."
+          SOURCE_ZIP='alarrab-reports-export-omnitech-fix-2026-12-03.zip'
+
           test -f "$SOURCE_ZIP"
           unzip -t "$SOURCE_ZIP"
 
@@ -36,7 +34,6 @@ jobs:
           test -d "$PROJECT_DIR/app"
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Using source project: $PROJECT_DIR"
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -52,7 +49,7 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Configure Java and Kotlin JVM 17
+      - name: Configure JVM 17
         shell: bash
         run: |
           cat > "$GITHUB_WORKSPACE/force-jvm17.init.gradle" <<'EOF'
@@ -87,7 +84,8 @@ jobs:
           ALARRAB_KEY_PASSWORD: ${{ secrets.ALARRAB_KEY_PASSWORD }}
         shell: bash
         run: |
-          set -e
+          set -euo pipefail
+
           test -n "$ALARRAB_KEYSTORE_BASE64"
           test -n "$ALARRAB_KEYSTORE_PASSWORD"
           test -n "$ALARRAB_KEY_ALIAS"
