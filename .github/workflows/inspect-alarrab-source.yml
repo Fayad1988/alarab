@@ -1,7 +1,7 @@
 
 
 
-name: Inspect AlArrab Phase 1 Source
+name: Build and Sign AlArrab APK
 
 on:
   workflow_dispatch:
@@ -10,45 +10,116 @@ permissions:
   contents: read
 
 jobs:
-  inspect:
+  release:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Extract Phase 1 source
+      - name: Extract updated AlArrab source
         shell: bash
         run: |
           set -euo pipefail
 
-          ZIP='alarrab-dashboard-reports-phase1-2026-12-03.zip'
+          SOURCE_ZIP='alarrab-reports-export-omnitech-fix-2026-12-03.zip'
 
-          test -f "$ZIP"
-          unzip -t "$ZIP"
+          echo "Checking source archive..."
+          test -f "$SOURCE_ZIP"
+          unzip -t "$SOURCE_ZIP"
 
-          mkdir extracted
-          unzip -q "$ZIP" -d extracted
+          mkdir source
+          unzip -q "$SOURCE_ZIP" -d source
 
-          SETTINGS="$(find extracted -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
+          SETTINGS=$(find source -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)
           test -n "$SETTINGS"
 
-          PROJECT_DIR="$(dirname "$SETTINGS")"
+          PROJECT_DIR=$(dirname "$SETTINGS")
           test -d "$PROJECT_DIR/app"
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Using source project: $PROJECT_DIR"
 
-      - name: List source files
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Configure Java and Kotlin JVM 17
+        shell: bash
         run: |
-          find "$PROJECT_DIR" -type f -print | sort > source-files.txt
-          cat source-files.txt
+          cat > "$GITHUB_WORKSPACE/force-jvm17.init.gradle" <<'EOF'
+          allprojects {
+              afterEvaluate { project ->
+                  def androidExt = project.extensions.findByName("android")
+                  if (androidExt != null) {
+                      androidExt.compileOptions.sourceCompatibility = JavaVersion.VERSION_17
+                      androidExt.compileOptions.targetCompatibility = JavaVersion.VERSION_17
+                  }
+                  tasks.configureEach { task ->
+                      if (task.name.toLowerCase().contains("kotlin") && task.hasProperty("kotlinOptions")) {
+                          task.kotlinOptions.jvmTarget = "17"
+                      }
+                  }
+              }
+          }
+          EOF
 
-      - name: Upload source for repair
+      - name: Build release APK
+        run: |
+          gradle --no-daemon \
+            --init-script "$GITHUB_WORKSPACE/force-jvm17.init.gradle" \
+            -p "$PROJECT_DIR" \
+            :app:assembleRelease
+
+      - name: Sign and verify APK
+        env:
+          ALARRAB_KEYSTORE_BASE64: ${{ secrets.ALARRAB_KEYSTORE_BASE64 }}
+          ALARRAB_KEYSTORE_PASSWORD: ${{ secrets.ALARRAB_KEYSTORE_PASSWORD }}
+          ALARRAB_KEY_ALIAS: ${{ secrets.ALARRAB_KEY_ALIAS }}
+          ALARRAB_KEY_PASSWORD: ${{ secrets.ALARRAB_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test -n "$ALARRAB_KEYSTORE_BASE64"
+          test -n "$ALARRAB_KEYSTORE_PASSWORD"
+          test -n "$ALARRAB_KEY_ALIAS"
+          test -n "$ALARRAB_KEY_PASSWORD"
+
+          printf '%s' "$ALARRAB_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/alarrab.jks"
+
+          APK=$(find "$PROJECT_DIR/app/build/outputs/apk/release" -type f -name "*.apk" -print -quit)
+          test -n "$APK"
+
+          BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          mkdir -p output
+
+          "$BUILD_TOOLS/zipalign" -f -v 4 "$APK" output/alarrab-aligned.apk
+
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$RUNNER_TEMP/alarrab.jks" \
+            --ks-key-alias "$ALARRAB_KEY_ALIAS" \
+            --ks-pass env:ALARRAB_KEYSTORE_PASSWORD \
+            --key-pass env:ALARRAB_KEY_PASSWORD \
+            --out output/AlArrab-release-signed.apk \
+            output/alarrab-aligned.apk
+
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs output/AlArrab-release-signed.apk
+
+      - name: Upload signed APK
         uses: actions/upload-artifact@v4
         with:
-          name: alarrab-source-for-final-repair
-          path: |
-            ${{ env.PROJECT_DIR }}
-            source-files.txt
+          name: AlArrab-release-signed-apk
+          path: output/AlArrab-release-signed.apk
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
