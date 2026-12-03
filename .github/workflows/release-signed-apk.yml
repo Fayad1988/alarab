@@ -1,4 +1,5 @@
 
+
 name: Build and Sign AlArrab APK
 
 on:
@@ -15,12 +16,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Extract fixed AlArrab source
+      - name: Extract AlArrab Phase 1 source
         shell: bash
         run: |
           set -e
-          SOURCE_ZIP='alarrab-source-fixed-funding-2026-12-03.zip'
+          SOURCE_ZIP='alarrab-dashboard-reports-phase1-2026-12-03.zip'
+
+          echo "Checking source archive..."
+          test -f "$SOURCE_ZIP"
           unzip -t "$SOURCE_ZIP"
+
           mkdir source
           unzip -q "$SOURCE_ZIP" -d source
 
@@ -29,6 +34,7 @@ jobs:
 
           PROJECT_DIR=$(dirname "$SETTINGS")
           test -d "$PROJECT_DIR/app"
+
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Using source project: $PROJECT_DIR"
 
