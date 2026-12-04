@@ -36,7 +36,7 @@ jobs:
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-      - name: Repair missing account seeding
+      - name: Repair all required account records
         shell: bash
         run: |
           set -euo pipefail
@@ -53,16 +53,8 @@ jobs:
           source = path.read_text(encoding="utf-8")
 
           if re.search(r'override\s+fun\s+onOpen\s*\(', source):
-              if re.search(
-                  r'override\s+fun\s+onOpen\s*\([^)]*\)\s*\{[^}]*seedMissingAccounts\s*\(\s*db\s*\)',
-                  source,
-                  re.S
-              ):
-                  print("Account seeding already exists in onOpen.")
-                  sys.exit(0)
-
               raise SystemExit(
-                  "An existing onOpen method needs manual review. No source was changed."
+                  "Existing onOpen found. Stopping to avoid overwriting database logic."
               )
 
           match = re.search(
@@ -71,21 +63,93 @@ jobs:
           )
 
           if not match:
-              raise SystemExit("Could not safely locate onUpgrade. No source was changed.")
+              raise SystemExit("Could not locate onUpgrade. Source was not changed.")
 
           indent = match.group(1)
 
-          method = (
-              f"{indent}override fun onOpen(db: android.database.sqlite.SQLiteDatabase) {{\n"
-              f"{indent}    super.onOpen(db)\n"
-              f"{indent}    seedMissingAccounts(db)\n"
-              f"{indent}}}\n\n"
-          )
+          method = r'''
+          private fun repairRequiredAccounts(db: SQLiteDatabase) {
+              val requiredNames = listOf(
+                  "واجهة آي نت",
+                  "واجهة لاينت",
+                  "واجهة تكامل",
+                  "واجهة ليزر",
+                  "واجهة هايبر",
+                  "واجهة الكم",
+                  "واجهة هاي فاي",
+                  "واجهة رن نت",
+                  "واجهة بطاقات",
+                  "واجهة يارا",
+                  "واجهة دنيا",
+                  "واجهة ليما",
+                  "واجهة زاد",
+                  "واجهة أمنية",
+                  "واجهة الجمعية السورية",
+                  "واجهة فيو",
+                  "واجهة أومنيتك",
+                  "واجهة سيريتل",
+                  "واجهة MTN",
+                  "واجهة سوا",
+                  "واجهة سما",
+                  "واجهة ويف",
+                  "واجهة برونت",
+                  "واجهة فواتير الكهرباء",
+                  "واجهة فواتير المياه",
+                  "واجهة التعليم العالي"
+              )
+
+              requiredNames.forEach { accountName ->
+                  val activeValues = ContentValues().apply {
+                      put("active", 1)
+                  }
+                  db.update(
+                      "accounts",
+                      activeValues,
+                      "name = ?",
+                      arrayOf(accountName)
+                  )
+
+                  val cursor = db.rawQuery(
+                      "SELECT 1 FROM accounts WHERE name = ? LIMIT 1",
+                      arrayOf(accountName)
+                  )
+                  val exists = cursor.use { it.moveToFirst() }
+
+                  if (!exists) {
+                      val values = ContentValues().apply {
+                          put(
+                              "id",
+                              "REPAIR_" + java.util.UUID.randomUUID().toString()
+                          )
+                          put("name", accountName)
+                          put("account_type", "ASSET")
+                          put("currency", "SYP_NEW")
+                          put("opening_balance", 0)
+                          put("active", 1)
+                      }
+
+                      db.insertOrThrow("accounts", null, values)
+                  }
+              }
+          }
+
+          override fun onOpen(db: SQLiteDatabase) {
+              super.onOpen(db)
+              seedMissingAccounts(db)
+              repairRequiredAccounts(db)
+          }
+
+          '''
+
+          method = "\n".join(
+              indent + line if line.strip() else ""
+              for line in method.strip("\n").splitlines()
+          ) + "\n\n"
 
           source = source[:match.start()] + method + source[match.start():]
           path.write_text(source, encoding="utf-8")
 
-          print("Added safe missing-account seeding on database open.")
+          print("Added name-based account repair for all required interfaces.")
           PY
 
       - name: Set up Java
