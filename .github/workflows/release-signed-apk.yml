@@ -1,5 +1,5 @@
 
-name: Inspect AlArrab Source
+name: Build and Sign AlArrab APK
 
 on:
   workflow_dispatch:
@@ -8,35 +8,166 @@ permissions:
   contents: read
 
 jobs:
-  inspect:
+  release:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Extract source
+      - name: Extract updated source
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP='alarrab-wallet-funding-balances-export-2026-12-04(1).zip'
+          test -f "$ZIP"
+          unzip -t "$ZIP"
+          mkdir source
+          unzip -q "$ZIP" -d source
+
+          SETTINGS=$(find source -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)
+          test -n "$SETTINGS"
+          PROJECT_DIR=$(dirname "$SETTINGS")
+          test -d "$PROJECT_DIR/app"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Apply safe database version 6 migration
+        shell: bash
+        run: |
+          set -euo pipefail
+          DB_FILE=$(find "$PROJECT_DIR" -type f -name "AlArrabDatabase.kt" -print -quit)
+          test -n "$DB_FILE"
+
+          python3 - "$DB_FILE" <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          path = pathlib.Path(sys.argv[1])
+          source = path.read_text(encoding="utf-8")
+
+          old_version = 'SQLiteOpenHelper(context, "alarrab_accounting_v2.db", null, 5)'
+          new_version = 'SQLiteOpenHelper(context, "alarrab_accounting_v2.db", null, 6)'
+
+          if old_version not in source:
+              raise SystemExit("Expected database version 5 was not found.")
+
+          pattern = re.compile(
+              r'if\s*\(newVersion\s*>\s*5\)\s*\{\s*'
+              r'throw\s+IllegalStateException\('
+              r'"Missing database migration: \$oldVersion -> \$newVersion"'
+              r'\)\s*\}'
+          )
+
+          replacement = '''
+                  // Version 6: add missing seeded accounts without overwriting existing records.
+                  if (oldVersion < 6) {
+                      seedMissingAccounts(db)
+                  }
+                  if (newVersion > 6) {
+                      throw IllegalStateException("Missing database migration: $oldVersion -> $newVersion")
+                  }
+          '''
+
+          source, count = pattern.subn(lambda _: replacement.strip(), source, count=1)
+          if count != 1:
+              raise SystemExit("Could not safely locate the old migration guard.")
+
+          source = source.replace(old_version, new_version, 1)
+
+          if "private fun seedMissingAccounts(db: SQLiteDatabase)" not in source:
+              raise SystemExit("Missing-account seeding function not found.")
+
+          if 'AccountSeed("SHAM_FAYAD"' not in source:
+              raise SystemExit("Fayad wallet seed not found.")
+
+          if 'AccountSeed("SHAM_KHALED"' not in source:
+              raise SystemExit("Khaled wallet seed not found.")
+
+          path.write_text(source, encoding="utf-8")
+          print("Database version 6 migration prepared and checked.")
+          PY
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Configure JVM 17
+        shell: bash
+        run: |
+          cat > "$GITHUB_WORKSPACE/force-jvm17.init.gradle" <<'EOF'
+          allprojects {
+              afterEvaluate { project ->
+                  def androidExt = project.extensions.findByName("android")
+                  if (androidExt != null) {
+                      androidExt.compileOptions.sourceCompatibility = JavaVersion.VERSION_17
+                      androidExt.compileOptions.targetCompatibility = JavaVersion.VERSION_17
+                  }
+                  tasks.configureEach { task ->
+                      if (task.name.toLowerCase().contains("kotlin") && task.hasProperty("kotlinOptions")) {
+                          task.kotlinOptions.jvmTarget = "17"
+                      }
+                  }
+              }
+          }
+          EOF
+
+      - name: Build release APK
+        run: |
+          gradle --no-daemon \
+            --init-script "$GITHUB_WORKSPACE/force-jvm17.init.gradle" \
+            -p "$PROJECT_DIR" \
+            :app:assembleRelease
+
+      - name: Sign and verify APK
+        env:
+          ALARRAB_KEYSTORE_BASE64: ${{ secrets.ALARRAB_KEYSTORE_BASE64 }}
+          ALARRAB_KEYSTORE_PASSWORD: ${{ secrets.ALARRAB_KEYSTORE_PASSWORD }}
+          ALARRAB_KEY_ALIAS: ${{ secrets.ALARRAB_KEY_ALIAS }}
+          ALARRAB_KEY_PASSWORD: ${{ secrets.ALARRAB_KEY_PASSWORD }}
         shell: bash
         run: |
           set -euo pipefail
 
-          ZIP='alarrab-wallet-funding-balances-export-2026-12-04(1).zip'
-          test -f "$ZIP"
+          test -n "$ALARRAB_KEYSTORE_BASE64"
+          test -n "$ALARRAB_KEYSTORE_PASSWORD"
+          test -n "$ALARRAB_KEY_ALIAS"
+          test -n "$ALARRAB_KEY_PASSWORD"
 
-          mkdir source diagnostics
-          unzip -q "$ZIP" -d source
+          printf '%s' "$ALARRAB_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/alarrab.jks"
 
-          find source -type f -name '*.kt' -print
+          APK=$(find "$PROJECT_DIR/app/build/outputs/apk/release" -type f -name "*.apk" -print -quit)
+          test -n "$APK"
 
-          find source -type f -name '*.kt' \
-            -exec cp --parents {} diagnostics/ \;
+          BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          mkdir -p output
 
-          test -n "$(find diagnostics -type f -name '*.kt' -print -quit)"
+          "$BUILD_TOOLS/zipalign" -f -v 4 "$APK" output/alarrab-aligned.apk
 
-      - name: Upload all Kotlin source files
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$RUNNER_TEMP/alarrab.jks" \
+            --ks-key-alias "$ALARRAB_KEY_ALIAS" \
+            --ks-pass env:ALARRAB_KEYSTORE_PASSWORD \
+            --key-pass env:ALARRAB_KEY_PASSWORD \
+            --out output/AlArrab-release-signed.apk \
+            output/alarrab-aligned.apk
+
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs output/AlArrab-release-signed.apk
+
+      - name: Upload signed APK
         uses: actions/upload-artifact@v4
         with:
-          name: AlArrab-all-kotlin-source
-          path: diagnostics/
+          name: AlArrab-release-signed-apk
+          path: output/AlArrab-release-signed.apk
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
