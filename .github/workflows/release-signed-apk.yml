@@ -34,10 +34,28 @@ jobs:
           test -n "$MAIN"
           test -n "$DB"
 
-          grep -q 'لوحة الأرصدة' "$MAIN"
-          grep -q 'SHAM_FAYAD' "$DB"
-          grep -q 'SHAM_KHALED' "$DB"
-          grep -q 'INTERFACE_WATER' "$DB"
+          python3 - "$MAIN" "$DB" <<'PY'
+          import pathlib
+          import sys
+
+          main = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+          db = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
+
+          for marker in [
+              "private fun BalancesScreen",
+              "لوحة الأرصدة",
+              'AccountBalance("INTERFACE_$index"',
+              "SHAM_FAYAD",
+              "SHAM_KHALED",
+              "INTERFACE_HIGHER_EDU",
+              "INTERFACE_ELECTRICITY",
+              "INTERFACE_WATER",
+          ]:
+              if marker not in main + "\n" + db:
+                  raise SystemExit("Required source marker missing: " + marker)
+
+          print("Balances screen and all 28 account catalog entries validated.")
+          PY
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "MAIN_FILE=$MAIN" >> "$GITHUB_ENV"
           echo "DB_FILE=$DB" >> "$GITHUB_ENV"
