@@ -36,25 +36,48 @@ jobs:
 
           python3 - "$MAIN" "$DB" <<'PY'
           import pathlib
+          import re
           import sys
 
           main = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
           db = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
 
+          # Validate stable Kotlin identifiers only. Avoid Arabic text checks,
+          # which can be rendered incorrectly in CI logs on some runners.
           for marker in [
               "private fun BalancesScreen",
-              "لوحة الأرصدة",
-              'AccountBalance("INTERFACE_$index"',
-              "SHAM_FAYAD",
-              "SHAM_KHALED",
-              "INTERFACE_HIGHER_EDU",
-              "INTERFACE_ELECTRICITY",
-              "INTERFACE_WATER",
+              "val catalog = remember",
+              "OutlinedTextField(",
+              "ElevatedCard(",
           ]:
-              if marker not in main + "\n" + db:
-                  raise SystemExit("Required source marker missing: " + marker)
+              if marker not in main:
+                  raise SystemExit("Required balances UI marker missing: " + marker)
 
-          print("Balances screen and all 28 account catalog entries validated.")
+          for marker in [
+              'AccountSeed("SHAM_FAYAD"',
+              'AccountSeed("SHAM_KHALED"',
+              'AccountSeed("INTERFACE_HIGHER_EDU"',
+              'AccountSeed("INTERFACE_ELECTRICITY"',
+              'AccountSeed("INTERFACE_WATER"',
+              'AccountSeed("INTERFACE_$index"',
+          ]:
+              if marker not in db:
+                  raise SystemExit("Required database marker missing: " + marker)
+
+          provider_block = re.search(
+              r"val providers = listOf\\((.*?)\\n\\s*\\)",
+              db,
+              re.S
+          )
+          if not provider_block:
+              raise SystemExit("Provider account catalog was not found.")
+          provider_count = len(re.findall(r'"[^"]+"', provider_block.group(1)))
+          if provider_count != 23:
+              raise SystemExit(
+                  f"Expected 23 provider/interface accounts; found {provider_count}."
+              )
+
+          print("Balances UI and 28 operational account definitions validated.")
           PY
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "MAIN_FILE=$MAIN" >> "$GITHUB_ENV"
