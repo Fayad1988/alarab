@@ -19,7 +19,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          SOURCE_ZIP='alarrab-wallet-funding-balances-export-2026-12-04.zip'
+          ZIP='alarrab-wallet-funding-balances-export-2026-12-04.zip'
 
           test -f "$SOURCE_ZIP"
           unzip -t "$SOURCE_ZIP"
