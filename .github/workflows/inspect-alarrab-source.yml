@@ -1,4 +1,5 @@
-name: Inspect Current AlArrab Source
+
+name: Inspect AlArrab Source
 
 on:
   workflow_dispatch:
@@ -11,42 +12,40 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Extract latest source package
+      - name: Extract and collect source files
         shell: bash
         run: |
           set -euo pipefail
 
-          ZIP='alarrab-wallet-funding-balances-export-2026-12-04.zip'
-
+          ZIP='alarrab-wallet-funding-balances-export-2026-12-04(1).zip'
           test -f "$ZIP"
-          unzip -t "$ZIP"
 
-          mkdir extracted
-          unzip -q "$ZIP" -d extracted
+          mkdir source
+          unzip -q "$ZIP" -d source
 
-          SETTINGS="$(find extracted -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
-          test -n "$SETTINGS"
+          mkdir diagnostics
 
-          PROJECT_DIR="$(dirname "$SETTINGS")"
-          test -d "$PROJECT_DIR/app"
+          find source -type f \( \
+            -name 'AlArrabDatabase.kt' -o \
+            -name 'MainActivity.kt' -o \
+            -name '*AccountingQueries*.kt' \
+          \) -print
 
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          find source -type f \( \
+            -name 'AlArrabDatabase.kt' -o \
+            -name 'MainActivity.kt' -o \
+            -name '*AccountingQueries*.kt' \
+          \) -exec cp --parents {} diagnostics/ \;
 
-      - name: List source files
-        shell: bash
-        run: |
-          find "$PROJECT_DIR" -type f -print | sort > source-files.txt
-          cat source-files.txt
+          test -n "$(find diagnostics -type f -name '*.kt' -print -quit)"
 
-      - name: Upload source for repair
+      - name: Upload source inspection files
         uses: actions/upload-artifact@v4
         with:
-          name: alarrab-latest-source-for-repair
-          path: |
-            ${{ env.PROJECT_DIR }}
-            source-files.txt
+          name: AlArrab-source-inspection
+          path: diagnostics/
           if-no-files-found: error
           retention-days: 7
