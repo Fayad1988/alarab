@@ -19,7 +19,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          ZIP='alarrab-reports-export-omnitech-fix-2026-12-03.zip'
+          ZIP='alarrab-wallet-funding-balances-export-2026-12-04.zip'
 
           test -f "$ZIP"
           unzip -t "$ZIP"
