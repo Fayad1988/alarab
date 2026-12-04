@@ -15,7 +15,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Extract and collect source files
+      - name: Extract source
         shell: bash
         run: |
           set -euo pipefail
@@ -23,29 +23,20 @@ jobs:
           ZIP='alarrab-wallet-funding-balances-export-2026-12-04(1).zip'
           test -f "$ZIP"
 
-          mkdir source
+          mkdir source diagnostics
           unzip -q "$ZIP" -d source
 
-          mkdir diagnostics
+          find source -type f -name '*.kt' -print
 
-          find source -type f \( \
-            -name 'AlArrabDatabase.kt' -o \
-            -name 'MainActivity.kt' -o \
-            -name '*AccountingQueries*.kt' \
-          \) -print
-
-          find source -type f \( \
-            -name 'AlArrabDatabase.kt' -o \
-            -name 'MainActivity.kt' -o \
-            -name '*AccountingQueries*.kt' \
-          \) -exec cp --parents {} diagnostics/ \;
+          find source -type f -name '*.kt' \
+            -exec cp --parents {} diagnostics/ \;
 
           test -n "$(find diagnostics -type f -name '*.kt' -print -quit)"
 
-      - name: Upload source inspection files
+      - name: Upload all Kotlin source files
         uses: actions/upload-artifact@v4
         with:
-          name: AlArrab-source-inspection
+          name: AlArrab-all-kotlin-source
           path: diagnostics/
           if-no-files-found: error
           retention-days: 7
