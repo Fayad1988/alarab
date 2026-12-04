@@ -1,5 +1,5 @@
 
-name: Build and Sign AlArrab APK
+name: Inspect AlArrab Source
 
 on:
   workflow_dispatch:
@@ -8,230 +8,44 @@ permissions:
   contents: read
 
 jobs:
-  release:
+  inspect:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Extract updated AlArrab source
+      - name: Extract and collect source files
         shell: bash
         run: |
           set -euo pipefail
 
           ZIP='alarrab-wallet-funding-balances-export-2026-12-04(1).zip'
-
           test -f "$ZIP"
-          unzip -t "$ZIP"
 
           mkdir source
           unzip -q "$ZIP" -d source
 
-          SETTINGS=$(find source -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)
-          test -n "$SETTINGS"
+          mkdir diagnostics
 
-          PROJECT_DIR=$(dirname "$SETTINGS")
-          test -d "$PROJECT_DIR/app"
+          find source -type f \( \
+            -name 'AlArrabDatabase.kt' -o \
+            -name 'MainActivity.kt' -o \
+            -name '*AccountingQueries*.kt' \
+          \) -print
 
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          find source -type f \( \
+            -name 'AlArrabDatabase.kt' -o \
+            -name 'MainActivity.kt' -o \
+            -name '*AccountingQueries*.kt' \
+          \) -exec cp --parents {} diagnostics/ \;
 
-      - name: Repair all required account records
-        shell: bash
-        run: |
-          set -euo pipefail
+          test -n "$(find diagnostics -type f -name '*.kt' -print -quit)"
 
-          DB_FILE=$(find "$PROJECT_DIR" -type f -name "AlArrabDatabase.kt" -print -quit)
-          test -n "$DB_FILE"
-
-          python3 - "$DB_FILE" <<'PY'
-          import pathlib
-          import re
-          import sys
-
-          path = pathlib.Path(sys.argv[1])
-          source = path.read_text(encoding="utf-8")
-
-          if re.search(r'override\s+fun\s+onOpen\s*\(', source):
-              raise SystemExit(
-                  "Existing onOpen found. Stopping to avoid overwriting database logic."
-              )
-
-          match = re.search(
-              r'(?m)^([ \t]*)override\s+fun\s+onUpgrade\s*\(',
-              source
-          )
-
-          if not match:
-              raise SystemExit("Could not locate onUpgrade. Source was not changed.")
-
-          indent = match.group(1)
-
-          method = r'''
-          private fun repairRequiredAccounts(db: SQLiteDatabase) {
-              val requiredNames = listOf(
-                  "واجهة آي نت",
-                  "واجهة لاينت",
-                  "واجهة تكامل",
-                  "واجهة ليزر",
-                  "واجهة هايبر",
-                  "واجهة الكم",
-                  "واجهة هاي فاي",
-                  "واجهة رن نت",
-                  "واجهة بطاقات",
-                  "واجهة يارا",
-                  "واجهة دنيا",
-                  "واجهة ليما",
-                  "واجهة زاد",
-                  "واجهة أمنية",
-                  "واجهة الجمعية السورية",
-                  "واجهة فيو",
-                  "واجهة أومنيتك",
-                  "واجهة سيريتل",
-                  "واجهة MTN",
-                  "واجهة سوا",
-                  "واجهة سما",
-                  "واجهة ويف",
-                  "واجهة برونت",
-                  "واجهة فواتير الكهرباء",
-                  "واجهة فواتير المياه",
-                  "واجهة التعليم العالي"
-              )
-
-              requiredNames.forEach { accountName ->
-                  val activeValues = ContentValues().apply {
-                      put("active", 1)
-                  }
-                  db.update(
-                      "accounts",
-                      activeValues,
-                      "name = ?",
-                      arrayOf(accountName)
-                  )
-
-                  val cursor = db.rawQuery(
-                      "SELECT 1 FROM accounts WHERE name = ? LIMIT 1",
-                      arrayOf(accountName)
-                  )
-                  val exists = cursor.use { it.moveToFirst() }
-
-                  if (!exists) {
-                      val values = ContentValues().apply {
-                          put(
-                              "id",
-                              "REPAIR_" + java.util.UUID.randomUUID().toString()
-                          )
-                          put("name", accountName)
-                          put("account_type", "ASSET")
-                          put("currency", "SYP_NEW")
-                          put("opening_balance", 0)
-                          put("active", 1)
-                      }
-
-                      db.insertOrThrow("accounts", null, values)
-                  }
-              }
-          }
-
-          override fun onOpen(db: SQLiteDatabase) {
-              super.onOpen(db)
-              seedMissingAccounts(db)
-              repairRequiredAccounts(db)
-          }
-
-          '''
-
-          method = "\n".join(
-              indent + line if line.strip() else ""
-              for line in method.strip("\n").splitlines()
-          ) + "\n\n"
-
-          source = source[:match.start()] + method + source[match.start():]
-          path.write_text(source, encoding="utf-8")
-
-          print("Added name-based account repair for all required interfaces.")
-          PY
-
-      - name: Set up Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.9"
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
-
-      - name: Configure JVM 17
-        shell: bash
-        run: |
-          cat > "$GITHUB_WORKSPACE/force-jvm17.init.gradle" <<'EOF'
-          allprojects {
-              afterEvaluate { project ->
-                  def androidExt = project.extensions.findByName("android")
-                  if (androidExt != null) {
-                      androidExt.compileOptions.sourceCompatibility = JavaVersion.VERSION_17
-                      androidExt.compileOptions.targetCompatibility = JavaVersion.VERSION_17
-                  }
-                  tasks.configureEach { task ->
-                      if (task.name.toLowerCase().contains("kotlin") && task.hasProperty("kotlinOptions")) {
-                          task.kotlinOptions.jvmTarget = "17"
-                      }
-                  }
-              }
-          }
-          EOF
-
-      - name: Build release APK
-        run: |
-          gradle --no-daemon \
-            --init-script "$GITHUB_WORKSPACE/force-jvm17.init.gradle" \
-            -p "$PROJECT_DIR" \
-            :app:assembleRelease
-
-      - name: Sign and verify APK
-        env:
-          ALARRAB_KEYSTORE_BASE64: ${{ secrets.ALARRAB_KEYSTORE_BASE64 }}
-          ALARRAB_KEYSTORE_PASSWORD: ${{ secrets.ALARRAB_KEYSTORE_PASSWORD }}
-          ALARRAB_KEY_ALIAS: ${{ secrets.ALARRAB_KEY_ALIAS }}
-          ALARRAB_KEY_PASSWORD: ${{ secrets.ALARRAB_KEY_PASSWORD }}
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          test -n "$ALARRAB_KEYSTORE_BASE64"
-          test -n "$ALARRAB_KEYSTORE_PASSWORD"
-          test -n "$ALARRAB_KEY_ALIAS"
-          test -n "$ALARRAB_KEY_PASSWORD"
-
-          printf '%s' "$ALARRAB_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/alarrab.jks"
-
-          APK=$(find "$PROJECT_DIR/app/build/outputs/apk/release" -type f -name "*.apk" -print -quit)
-          test -n "$APK"
-
-          BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
-          mkdir -p output
-
-          "$BUILD_TOOLS/zipalign" -f -v 4 "$APK" output/alarrab-aligned.apk
-
-          "$BUILD_TOOLS/apksigner" sign \
-            --ks "$RUNNER_TEMP/alarrab.jks" \
-            --ks-key-alias "$ALARRAB_KEY_ALIAS" \
-            --ks-pass env:ALARRAB_KEYSTORE_PASSWORD \
-            --key-pass env:ALARRAB_KEY_PASSWORD \
-            --out output/AlArrab-release-signed.apk \
-            output/alarrab-aligned.apk
-
-          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs output/AlArrab-release-signed.apk
-
-      - name: Upload signed APK
+      - name: Upload source inspection files
         uses: actions/upload-artifact@v4
         with:
-          name: AlArrab-release-signed-apk
-          path: output/AlArrab-release-signed.apk
+          name: AlArrab-source-inspection
+          path: diagnostics/
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 7
