@@ -1,4 +1,3 @@
-
 name: Build and Sign AlArrab APK
 
 on:
@@ -15,7 +14,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Extract updated source
+      - name: Extract and validate source
         shell: bash
         run: |
           set -euo pipefail
@@ -29,15 +28,24 @@ jobs:
           test -n "$SETTINGS"
           PROJECT_DIR=$(dirname "$SETTINGS")
           test -d "$PROJECT_DIR/app"
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-      - name: Apply safe database version 6 migration
+          MAIN=$(find "$PROJECT_DIR/app/src/main" -type f -name MainActivity.kt -print -quit)
+          DB=$(find "$PROJECT_DIR/app/src/main" -type f -name AlArrabDatabase.kt -print -quit)
+          test -n "$MAIN"
+          test -n "$DB"
+
+          grep -q 'لوحة الأرصدة' "$MAIN"
+          grep -q 'SHAM_FAYAD' "$DB"
+          grep -q 'SHAM_KHALED' "$DB"
+          grep -q 'INTERFACE_WATER' "$DB"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "MAIN_FILE=$MAIN" >> "$GITHUB_ENV"
+          echo "DB_FILE=$DB" >> "$GITHUB_ENV"
+
+      - name: Repair database seeding safely
         shell: bash
         run: |
           set -euo pipefail
-          DB_FILE=$(find "$PROJECT_DIR" -type f -name "AlArrabDatabase.kt" -print -quit)
-          test -n "$DB_FILE"
-
           python3 - "$DB_FILE" <<'PY'
           import pathlib
           import re
@@ -49,43 +57,68 @@ jobs:
           old_version = 'SQLiteOpenHelper(context, "alarrab_accounting_v2.db", null, 5)'
           new_version = 'SQLiteOpenHelper(context, "alarrab_accounting_v2.db", null, 6)'
 
-          if old_version not in source:
-              raise SystemExit("Expected database version 5 was not found.")
-
-          pattern = re.compile(
-              r'if\s*\(newVersion\s*>\s*5\)\s*\{\s*'
-              r'throw\s+IllegalStateException\('
-              r'"Missing database migration: \$oldVersion -> \$newVersion"'
-              r'\)\s*\}'
-          )
-
-          replacement = '''
-                  // Version 6: add missing seeded accounts without overwriting existing records.
-                  if (oldVersion < 6) {
-                      seedMissingAccounts(db)
-                  }
-                  if (newVersion > 6) {
-                      throw IllegalStateException("Missing database migration: $oldVersion -> $newVersion")
-                  }
-          '''
-
-          source, count = pattern.subn(lambda _: replacement.strip(), source, count=1)
-          if count != 1:
-              raise SystemExit("Could not safely locate the old migration guard.")
-
-          source = source.replace(old_version, new_version, 1)
+          if old_version in source:
+              source = source.replace(old_version, new_version, 1)
+          elif new_version not in source:
+              raise SystemExit("Unexpected database version; refusing unsafe patch.")
 
           if "private fun seedMissingAccounts(db: SQLiteDatabase)" not in source:
-              raise SystemExit("Missing-account seeding function not found.")
+              raise SystemExit("seedMissingAccounts function not found.")
 
-          if 'AccountSeed("SHAM_FAYAD"' not in source:
-              raise SystemExit("Fayad wallet seed not found.")
+          # Additive and idempotent: existing accounts, balances and journal entries
+          # are preserved because seedMissingAccounts uses CONFLICT_IGNORE.
+          if "override fun onOpen(db: SQLiteDatabase)" not in source:
+              marker = re.search(
+                  r'    override fun onConfigure\(db: SQLiteDatabase\) \{\n'
+                  r'        super\.onConfigure\(db\)\n'
+                  r'        db\.setForeignKeyConstraintsEnabled\(true\)\n'
+                  r'    \}',
+                  source
+              )
+              if not marker:
+                  raise SystemExit("Could not locate onConfigure safely.")
+              addition = marker.group(0) + (
+                  "\n\n"
+                  "    override fun onOpen(db: SQLiteDatabase) {\n"
+                  "        super.onOpen(db)\n"
+                  "        seedMissingAccounts(db)\n"
+                  "    }"
+              )
+              source = source[:marker.start()] + addition + source[marker.end():]
 
-          if 'AccountSeed("SHAM_KHALED"' not in source:
-              raise SystemExit("Khaled wallet seed not found.")
+          if "if (oldVersion < 6)" not in source:
+              guard = re.search(
+                  r'        if \(newVersion > 5\) \{\n'
+                  r'            throw IllegalStateException\("Missing database migration: \$oldVersion -> \$newVersion"\)\n'
+                  r'        \}',
+                  source
+              )
+              if guard:
+                  replacement = (
+                      "        if (oldVersion < 6) {\n"
+                      "            seedMissingAccounts(db)\n"
+                      "        }\n"
+                      "        if (newVersion > 6) {\n"
+                      "            throw IllegalStateException(\"Missing database migration: $oldVersion -> $newVersion\")\n"
+                      "        }"
+                  )
+                  source = source[:guard.start()] + replacement + source[guard.end():]
+              elif "if (newVersion > 6)" not in source:
+                  raise SystemExit("Could not locate the migration guard safely.")
+
+          required = [
+              'AccountSeed("SHAM_FAYAD"',
+              'AccountSeed("SHAM_KHALED"',
+              'AccountSeed("INTERFACE_WATER"',
+              'override fun onOpen(db: SQLiteDatabase)',
+              'seedMissingAccounts(db)'
+          ]
+          for item in required:
+              if item not in source:
+                  raise SystemExit("Required database repair check failed: " + item)
 
           path.write_text(source, encoding="utf-8")
-          print("Database version 6 migration prepared and checked.")
+          print("Safe additive account seeding enabled on database open.")
           PY
 
       - name: Set up Java 17
