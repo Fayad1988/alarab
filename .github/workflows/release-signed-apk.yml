@@ -1,3 +1,4 @@
+
 name: Build and Sign AlArrab APK
 
 on:
@@ -19,13 +20,13 @@ jobs:
         run: |
           set -euo pipefail
 
-          ZIP='alarrab-wallet-funding-balances-export-2026-12-04.zip'
+          ZIP='alarrab-wallet-funding-balances-export-2026-12-04(1).zip'
 
-          test -f "$SOURCE_ZIP"
-          unzip -t "$SOURCE_ZIP"
+          test -f "$ZIP"
+          unzip -t "$ZIP"
 
           mkdir source
-          unzip -q "$SOURCE_ZIP" -d source
+          unzip -q "$ZIP" -d source
 
           SETTINGS=$(find source -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)
           test -n "$SETTINGS"
