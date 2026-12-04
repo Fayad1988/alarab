@@ -36,6 +36,58 @@ jobs:
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
+      - name: Repair missing account seeding
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          DB_FILE=$(find "$PROJECT_DIR" -type f -name "AlArrabDatabase.kt" -print -quit)
+          test -n "$DB_FILE"
+
+          python3 - "$DB_FILE" <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          path = pathlib.Path(sys.argv[1])
+          source = path.read_text(encoding="utf-8")
+
+          if re.search(r'override\s+fun\s+onOpen\s*\(', source):
+              if re.search(
+                  r'override\s+fun\s+onOpen\s*\([^)]*\)\s*\{[^}]*seedMissingAccounts\s*\(\s*db\s*\)',
+                  source,
+                  re.S
+              ):
+                  print("Account seeding already exists in onOpen.")
+                  sys.exit(0)
+
+              raise SystemExit(
+                  "An existing onOpen method needs manual review. No source was changed."
+              )
+
+          match = re.search(
+              r'(?m)^([ \t]*)override\s+fun\s+onUpgrade\s*\(',
+              source
+          )
+
+          if not match:
+              raise SystemExit("Could not safely locate onUpgrade. No source was changed.")
+
+          indent = match.group(1)
+
+          method = (
+              f"{indent}override fun onOpen(db: android.database.sqlite.SQLiteDatabase) {{\n"
+              f"{indent}    super.onOpen(db)\n"
+              f"{indent}    seedMissingAccounts(db)\n"
+              f"{indent}}}\n\n"
+          )
+
+          source = source[:match.start()] + method + source[match.start():]
+          path.write_text(source, encoding="utf-8")
+
+          print("Added safe missing-account seeding on database open.")
+          PY
+
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
