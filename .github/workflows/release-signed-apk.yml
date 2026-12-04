@@ -19,7 +19,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          SOURCE_ZIP='alarrab-reports-export-omnitech-fix-2026-12-03.zip'
+          SOURCE_ZIP='alarrab-wallet-funding-balances-export-2026-12-04.zip'
 
           test -f "$SOURCE_ZIP"
           unzip -t "$SOURCE_ZIP"
