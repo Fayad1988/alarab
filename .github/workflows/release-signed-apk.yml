@@ -18,7 +18,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ZIP='alarrab-wallet-funding-balances-export-2026-12-04(1).zip'
+          alarrab-wallet-funding-balances-export-2026-12-04(1)(1).zip
           test -f "$ZIP"
           unzip -t "$ZIP"
           mkdir source
