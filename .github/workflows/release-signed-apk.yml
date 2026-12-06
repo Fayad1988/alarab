@@ -18,7 +18,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ZIP='AlArrab-source-export-improved-2026-12-06.zip'
+          ZIP='AlArrab-source-2.2.1-accounting-reviewed.zip'
           test -f "$ZIP"
           unzip -t "$ZIP"
           mkdir -p source
