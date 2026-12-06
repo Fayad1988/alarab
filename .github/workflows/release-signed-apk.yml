@@ -14,14 +14,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Extract and validate source
+      - name: Extract and validate improved source
         shell: bash
         run: |
           set -euo pipefail
-          alarrab-wallet-funding-balances-export-2026-12-04(1)(1).zip
+          ZIP='AlArrab-source-export-improved-2026-12-06.zip'
           test -f "$ZIP"
           unzip -t "$ZIP"
-          mkdir source
+          mkdir -p source
           unzip -q "$ZIP" -d source
 
           SETTINGS=$(find source -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)
@@ -36,127 +36,24 @@ jobs:
 
           python3 - "$MAIN" "$DB" <<'PY'
           import pathlib
-          import re
           import sys
-
           main = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
           db = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
-
-          # Check only stable declarations that exist in the supplied source.
-          # Do not require UI elements that are not present in this source ZIP.
-          if "private fun BalancesScreen" not in main:
-              raise SystemExit("BalancesScreen function was not found in MainActivity.kt.")
-
-          if "seedMissingAccounts" not in db:
-              raise SystemExit("seedMissingAccounts function was not found in database source.")
-
-          provider_block = re.search(
-              r"val providers\s*=\s*listOf\((.*?)\n\s*\)",
-              db,
-              re.S
-          )
-          if not provider_block:
-              raise SystemExit("Provider account list was not found in database source.")
-
-          provider_count = len(re.findall(r'"[^"]+"', provider_block.group(1)))
-          if provider_count < 20:
-              raise SystemExit(
-                  f"Provider account list looks incomplete: found {provider_count} names."
-              )
-
-          for account_id in [
-              "SHAM_FAYAD",
-              "SHAM_KHALED",
-              "INTERFACE_HIGHER_EDU",
-              "INTERFACE_ELECTRICITY",
-              "INTERFACE_WATER",
-          ]:
-              if account_id not in db:
-                  raise SystemExit("Required account definition missing: " + account_id)
-
-          print(f"Source validated: balances screen exists; {provider_count} provider names found.")
+          checks = [
+              ("real XLSX writer", "java.util.zip.ZipOutputStream" in main and ".xlsx" in main),
+              ("Arabic RTL PDF layout", "StaticLayout.Builder.obtain" in main and "TextDirectionHeuristics.RTL" in main),
+              ("reconciliation screen", "private fun ReconciliationScreen" in main),
+              ("Omnitech account", "أومنيتك" in main and "OMNITECH_BONUS" in db),
+              ("Sham Cash wallets", "SHAM_FAYAD" in db and "SHAM_KHALED" in db),
+          ]
+          failed = [name for name, ok in checks if not ok]
+          for name, ok in checks:
+              print(("PASS " if ok else "FAIL ") + name)
+          if failed:
+              raise SystemExit("Source validation failed: " + ", ".join(failed))
           PY
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "MAIN_FILE=$MAIN" >> "$GITHUB_ENV"
-          echo "DB_FILE=$DB" >> "$GITHUB_ENV"
-
-      - name: Repair database seeding safely
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 - "$DB_FILE" <<'PY'
-          import pathlib
-          import re
-          import sys
-
-          path = pathlib.Path(sys.argv[1])
-          source = path.read_text(encoding="utf-8")
-
-          old_version = 'SQLiteOpenHelper(context, "alarrab_accounting_v2.db", null, 5)'
-          new_version = 'SQLiteOpenHelper(context, "alarrab_accounting_v2.db", null, 6)'
-
-          if old_version in source:
-              source = source.replace(old_version, new_version, 1)
-          elif new_version not in source:
-              raise SystemExit("Unexpected database version; refusing unsafe patch.")
-
-          if "private fun seedMissingAccounts(db: SQLiteDatabase)" not in source:
-              raise SystemExit("seedMissingAccounts function not found.")
-
-          # Additive and idempotent: existing accounts and ledger entries are preserved.
-          if "override fun onOpen(db: SQLiteDatabase)" not in source:
-              marker = re.search(
-                  r'    override fun onConfigure\(db: SQLiteDatabase\) \{\n'
-                  r'        super\.onConfigure\(db\)\n'
-                  r'        db\.setForeignKeyConstraintsEnabled\(true\)\n'
-                  r'    \}',
-                  source
-              )
-              if not marker:
-                  raise SystemExit("Could not locate onConfigure safely; no source changes made.")
-              addition = marker.group(0) + (
-                  "\n\n"
-                  "    override fun onOpen(db: SQLiteDatabase) {\n"
-                  "        super.onOpen(db)\n"
-                  "        seedMissingAccounts(db)\n"
-                  "    }"
-              )
-              source = source[:marker.start()] + addition + source[marker.end():]
-
-          if "if (oldVersion < 6)" not in source:
-              guard = re.search(
-                  r'        if \(newVersion > 5\) \{\n'
-                  r'            throw IllegalStateException\("Missing database migration: \$oldVersion -> \$newVersion"\)\n'
-                  r'        \}',
-                  source
-              )
-              if guard:
-                  replacement = (
-                      "        if (oldVersion < 6) {\n"
-                      "            seedMissingAccounts(db)\n"
-                      "        }\n"
-                      "        if (newVersion > 6) {\n"
-                      "            throw IllegalStateException(\"Missing database migration: $oldVersion -> $newVersion\")\n"
-                      "        }"
-                  )
-                  source = source[:guard.start()] + replacement + source[guard.end():]
-              elif "if (newVersion > 6)" not in source:
-                  raise SystemExit("Could not locate migration guard safely; no source changes made.")
-
-          for item in [
-              'override fun onOpen(db: SQLiteDatabase)',
-              'seedMissingAccounts(db)',
-              "SHAM_FAYAD",
-              "SHAM_KHALED",
-              "INTERFACE_WATER",
-          ]:
-              if item not in source:
-                  raise SystemExit("Database repair verification failed: " + item)
-
-          path.write_text(source, encoding="utf-8")
-          print("Database seeding repair applied and verified.")
-          PY
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
@@ -208,22 +105,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
           test -n "$ALARRAB_KEYSTORE_BASE64"
           test -n "$ALARRAB_KEYSTORE_PASSWORD"
           test -n "$ALARRAB_KEY_ALIAS"
           test -n "$ALARRAB_KEY_PASSWORD"
-
           printf '%s' "$ALARRAB_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/alarrab.jks"
-
-          APK=$(find "$PROJECT_DIR/app/build/outputs/apk/release" -type f -name "*.apk" -print -quit)
+          APK=$(find "$PROJECT_DIR/app/build/outputs/apk/release" -type f -name '*.apk' -print -quit)
           test -n "$APK"
-
           BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
           mkdir -p output
-
           "$BUILD_TOOLS/zipalign" -f -v 4 "$APK" output/alarrab-aligned.apk
-
           "$BUILD_TOOLS/apksigner" sign \
             --ks "$RUNNER_TEMP/alarrab.jks" \
             --ks-key-alias "$ALARRAB_KEY_ALIAS" \
@@ -231,7 +122,6 @@ jobs:
             --key-pass env:ALARRAB_KEY_PASSWORD \
             --out output/AlArrab-release-signed.apk \
             output/alarrab-aligned.apk
-
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs output/AlArrab-release-signed.apk
 
       - name: Upload signed APK
