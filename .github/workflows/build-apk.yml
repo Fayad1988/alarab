@@ -1,5 +1,4 @@
 
-
 name: Build AlArrab 2.3.0 APK
 
 on:
@@ -45,13 +44,23 @@ jobs:
           test -f build-source/alarab_work/settings.gradle.kts
           test -f build-source/alarab_work/app/build.gradle.kts
 
-      - name: Fix Java compatibility
+      - name: Force Java and Kotlin JVM 17
         run: |
-          FILE=build-source/alarab_work/app/build.gradle.kts
-          sed -i 's/JavaVersion.VERSION_1_8/JavaVersion.VERSION_17/g' "$FILE"
-          sed -i 's/JavaVersion.VERSION_8/JavaVersion.VERSION_17/g' "$FILE"
-          echo "Java compatibility:"
-          grep -n "VERSION_" "$FILE" || true
+          cat >> build-source/alarab_work/app/build.gradle.kts <<'EOF'
+
+          android {
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+          }
+
+          kotlin {
+              compilerOptions {
+                  jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+              }
+          }
+          EOF
 
       - name: Build APK
         run: |
