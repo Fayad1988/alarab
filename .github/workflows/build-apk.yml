@@ -1,4 +1,5 @@
 
+
 name: Build AlArrab 2.3.0 APK
 
 on:
@@ -23,8 +24,6 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
-        with:
-          packages: ''
 
       - name: Install Android SDK packages
         run: |
@@ -45,6 +44,14 @@ jobs:
           unzip -q AlArrab-source-2.3.0-backup-restore-ui.zip -d build-source
           test -f build-source/alarab_work/settings.gradle.kts
           test -f build-source/alarab_work/app/build.gradle.kts
+
+      - name: Fix Java compatibility
+        run: |
+          FILE=build-source/alarab_work/app/build.gradle.kts
+          sed -i 's/JavaVersion.VERSION_1_8/JavaVersion.VERSION_17/g' "$FILE"
+          sed -i 's/JavaVersion.VERSION_8/JavaVersion.VERSION_17/g' "$FILE"
+          echo "Java compatibility:"
+          grep -n "VERSION_" "$FILE" || true
 
       - name: Build APK
         run: |
