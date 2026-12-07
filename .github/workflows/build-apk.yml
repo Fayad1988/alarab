@@ -1,12 +1,8 @@
-name: Build AlArrab APK
+
+name: Build AlArrab 2.3.0 APK
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'alarrab_android_project_final.zip'
-      - '.github/workflows/build-apk.yml'
 
 permissions:
   contents: read
@@ -14,6 +10,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -26,34 +23,34 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
-
-      - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses || true
 
       - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+        run: |
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Set up Gradle 8.7
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.7'
+          gradle-version: '8.9'
 
-      - name: Unpack source project
+      - name: Check source archive
         run: |
-          test -f alarrab_android_project_final.zip
-          mkdir -p android-src
-          unzip -q alarrab_android_project_final.zip -d android-src
-          test -f android-src/settings.gradle
-          test -d android-src/app
+          test -f AlArrab-source-2.3.0-backup-restore-ui.zip
 
-      - name: Build debug APK
-        run: gradle --no-daemon -p android-src clean assembleDebug
+      - name: Extract source
+        run: |
+          mkdir -p build-source
+          unzip -q AlArrab-source-2.3.0-backup-restore-ui.zip -d build-source
+          test -f build-source/alarab_work/settings.gradle.kts
+          test -f build-source/alarab_work/app/build.gradle.kts
 
-      - name: Upload APK artifact
+      - name: Build APK
+        run: |
+          gradle --no-daemon -p build-source/alarab_work clean assembleDebug
+
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: alarrab-debug-apk
-          path: android-src/app/build/outputs/apk/debug/app-debug.apk
+          name: AlArrab-2.3.0-debug-apk
+          path: build-source/alarab_work/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
