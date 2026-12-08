@@ -37,24 +37,33 @@ jobs:
       - name: Extract package and validate source
         run: |
           set -euo pipefail
-
           PACKAGE_ZIP="AlArrab-2.3.1-dashboard-build-package.zip"
           test -s "$PACKAGE_ZIP"
           unzip -t "$PACKAGE_ZIP"
-
           mkdir -p package-files build-source
           unzip -q "$PACKAGE_ZIP" -d package-files
-
           SOURCE_ZIP="$(find package-files -type f -name 'AlArrab-source-2.3.1-dashboard.zip' -print -quit)"
           test -n "$SOURCE_ZIP"
           test -s "$SOURCE_ZIP"
-
           echo "Source archive found: $SOURCE_ZIP"
           unzip -t "$SOURCE_ZIP"
           unzip -q "$SOURCE_ZIP" -d build-source
-
           test -f build-source/alarab_work/settings.gradle.kts
           test -f build-source/alarab_work/app/build.gradle.kts
+
+      - name: Inspect customer debt and accounting source
+        run: |
+          set -euo pipefail
+          ROOT="build-source/alarab_work"
+
+          echo "===== SOURCE FILES ====="
+          find "$ROOT/app/src" -type f | sort
+
+          echo "===== DATABASE AND ACCOUNTING REFERENCES ====="
+          grep -RniE "debt|customer|client|receivable|payment|تحصيل|دين|زبون|عميل" "$ROOT/app/src" --include='*.kt' || true
+
+          echo "===== DATABASE FILES ====="
+          find "$ROOT/app/src" -type f \( -iname '*database*' -o -iname '*dao*' -o -iname '*entity*' -o -iname '*accounting*' \) -print
 
       - name: Align Java and Kotlin targets to 17
         run: |
