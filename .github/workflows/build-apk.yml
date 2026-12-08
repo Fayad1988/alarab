@@ -1,5 +1,5 @@
 
-name: Build AlArrab 2.3.1 Dashboard APK
+name: Build AlArrab 2.3.2 Debt and Expenses APK
 
 on:
   workflow_dispatch:
@@ -34,47 +34,180 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Extract package and validate source
+      - name: Extract source package
         run: |
           set -euo pipefail
           PACKAGE_ZIP="AlArrab-2.3.1-dashboard-build-package.zip"
           test -s "$PACKAGE_ZIP"
-          unzip -t "$PACKAGE_ZIP"
           mkdir -p package-files build-source
           unzip -q "$PACKAGE_ZIP" -d package-files
           SOURCE_ZIP="$(find package-files -type f -name 'AlArrab-source-2.3.1-dashboard.zip' -print -quit)"
           test -n "$SOURCE_ZIP"
-          test -s "$SOURCE_ZIP"
-          unzip -t "$SOURCE_ZIP"
           unzip -q "$SOURCE_ZIP" -d build-source
-          test -f build-source/alarab_work/settings.gradle.kts
-          test -f build-source/alarab_work/app/build.gradle.kts
+          test -f build-source/alarab_work/app/src/main/java/com/alarab/accounting/MainActivity.kt
+          test -f build-source/alarab_work/app/src/main/java/com/alarab/accounting/accounting/BusinessOperations.kt
 
-      - name: Inspect debt and accounting implementation
+      - name: Apply debt and daily expense patch
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          root = Path("build-source/alarab_work/app/src/main/java/com/alarab/accounting")
+          ops_file = root / "accounting/BusinessOperations.kt"
+          main_file = root / "MainActivity.kt"
+
+          ops = ops_file.read_text(encoding="utf-8")
+          main = main_file.read_text(encoding="utf-8")
+
+          def replace_once(source, old, new, label):
+              count = source.count(old)
+              if count != 1:
+                  raise SystemExit(f"PATCH ERROR: {label}: expected 1 match, found {count}")
+              return source.replace(old, new, 1)
+
+          # Add accounting operations before the BusinessOperations class closing brace.
+          if "fun recordManualCustomerDebt(" not in ops:
+              pos = ops.rfind("\n}")
+              if pos < 0:
+                  raise SystemExit("PATCH ERROR: BusinessOperations class end not found")
+
+              methods = """
+
+              /** A manual credit sale: increases customer receivables without receiving cash. */
+              fun recordManualCustomerDebt(
+                  customerName: String,
+                  phone: String,
+                  reason: String,
+                  amount: Long
+              ): PostingResult {
+                  require(customerName.isNotBlank()) { "أدخل اسم الزبون" }
+                  require(reason.isNotBlank()) { "أدخل سبب الدين" }
+                  require(amount > 0) { "أدخل مبلغاً صحيحاً" }
+
+                  val key = "MANUAL-CUSTOMER-DEBT:${java.util.UUID.randomUUID()}"
+                  return engine.post(NewTransaction(
+                      key,
+                      "MANUAL_CUSTOMER_DEBT",
+                      "دين يدوي: ${reason.trim()}",
+                      customerName.trim(),
+                      phone.trim().ifBlank { null },
+                      CurrencyCode.SYP_NEW,
+                      listOf(
+                          Posting("RECEIVABLES", debit = amount, currency = CurrencyCode.SYP_NEW),
+                          Posting("REVENUE", credit = amount, currency = CurrencyCode.SYP_NEW)
+                      )
+                  ))
+              }
+
+              /** Daily expense paid directly from the cash drawer. */
+              fun recordDailyExpense(reason: String, amount: Long): PostingResult {
+                  require(reason.isNotBlank()) { "أدخل سبب المصروف" }
+                  require(amount > 0) { "أدخل مبلغاً صحيحاً" }
+
+                  val key = "DAILY-EXPENSE:${java.util.UUID.randomUUID()}"
+                  return engine.post(NewTransaction(
+                      key,
+                      "DAILY_EXPENSE",
+                      "مصروف يومي: ${reason.trim()}",
+                      null,
+                      null,
+                      CurrencyCode.SYP_NEW,
+                      listOf(
+                          Posting("EXPENSES", debit = amount, currency = CurrencyCode.SYP_NEW),
+                          Posting("CASH_SYP", credit = amount, currency = CurrencyCode.SYP_NEW)
+                      )
+                  ))
+              }
+          """
+              ops = ops[:pos] + methods + ops[pos:]
+          else:
+              print("Accounting methods already exist; keeping them.")
+
+          ops_file.write_text(ops, encoding="utf-8")
+
+          # Add the two new operation choices.
+          main = replace_once(
+              main,
+              'private val modes = listOf("فاتورة إنترنت", "تغذية واجهة", "تغذية شام كاش", "مسبق الدفع - بيع رصيد", "مفوتر سيريتل/MTN", "فاتورة كهرباء", "فاتورة مياه", "فاتورة التعليم العالي", "تحويل شام كاش للزبون", "تحصيل دين")',
+              'private val modes = listOf("فاتورة إنترنت", "تغذية واجهة", "تغذية شام كاش", "مسبق الدفع - بيع رصيد", "مفوتر سيريتل/MTN", "فاتورة كهرباء", "فاتورة مياه", "فاتورة التعليم العالي", "تحويل شام كاش للزبون", "تحصيل دين", "إضافة دين يدوي", "مصروف يومي")',
+              "operation choices"
+          )
+
+          main = replace_once(
+              main,
+              '    var secondIdentifier by remember { mutableStateOf("") }\n',
+              '    var secondIdentifier by remember { mutableStateOf("") }\n    var reason by remember { mutableStateOf("") }\n',
+              "reason state"
+          )
+
+          main = replace_once(
+              main,
+              '    val serviceMode = mode in listOf("فاتورة كهرباء", "فاتورة مياه", "فاتورة التعليم العالي")\n',
+              '    val serviceMode = mode in listOf("فاتورة كهرباء", "فاتورة مياه", "فاتورة التعليم العالي")\n    val manualDebtMode = mode == "إضافة دين يدوي"\n    val expenseMode = mode == "مصروف يومي"\n',
+              "operation mode flags"
+          )
+
+          ui_anchor = '''            else -> {
+                  item { Field("اسم الزبون", customer, { customer = it }) }
+                  item { Field("مرجع التحصيل", reference, { reference = it }) }'''
+
+          ui_patch = '''            manualDebtMode -> {
+                  item { Field("اسم الزبون", customer, { customer = it }) }
+                  item { Field("رقم هاتف الزبون (اختياري)", identifier, { identifier = it }, KeyboardType.Phone) }
+                  item { Field("سبب الدين أو الفاتورة", reason, { reason = it }) }
+                  item { Field("مبلغ الدين", amount, { amount = it }, KeyboardType.Number) }
+                  item { Text("يسجل الدين على الزبون دون إضافة أي مبلغ إلى الصندوق.", color = MaterialTheme.colorScheme.secondary) }
+              }
+              expenseMode -> {
+                  item { Field("سبب المصروف", reason, { reason = it }) }
+                  item { Field("المبلغ المصروف من الصندوق", amount, { amount = it }, KeyboardType.Number) }
+                  item { Text("سيُخصم المبلغ من الصندوق ويُضاف إلى مصروفات اليوم.", color = MaterialTheme.colorScheme.secondary) }
+              }
+              else -> {
+                  item { Field("اسم الزبون", customer, { customer = it }) }
+                  item { Field("مرجع التحصيل", reference, { reference = it }) }'''
+
+          main = replace_once(main, ui_anchor, ui_patch, "operation form branches")
+
+          save_anchor = '''                            else -> ops.receiveCustomerPayment(cash.toLongOrNull() ?: 0L, fayad.toLongOrNull() ?: 0L, khaled.toLongOrNull() ?: 0L, customer, reference)'''
+
+          save_patch = '''                            manualDebtMode -> ops.recordManualCustomerDebt(
+                                  customer,
+                                  identifier,
+                                  reason,
+                                  amount.toLongOrNull() ?: error("أدخل مبلغ الدين بشكل صحيح")
+                              )
+                              expenseMode -> ops.recordDailyExpense(
+                                  reason,
+                                  amount.toLongOrNull() ?: error("أدخل مبلغ المصروف بشكل صحيح")
+                              )
+                              else -> ops.receiveCustomerPayment(cash.toLongOrNull() ?: 0L, fayad.toLongOrNull() ?: 0L, khaled.toLongOrNull() ?: 0L, customer, reference)'''
+
+          main = replace_once(main, save_anchor, save_patch, "save operation branches")
+
+          main = replace_once(
+              main,
+              'if (result.isSuccess) { amount = ""; interfaceCredit = ""; price = ""; cash = ""; fayad = ""; khaled = ""; identifier = ""; secondIdentifier = ""; reference = "" }',
+              'if (result.isSuccess) { amount = ""; interfaceCredit = ""; price = ""; cash = ""; fayad = ""; khaled = ""; identifier = ""; secondIdentifier = ""; reference = ""; reason = "" }',
+              "clear form after save"
+          )
+
+          main_file.write_text(main, encoding="utf-8")
+
+          print("PATCH OK: manual customer debt and daily expense operations added.")
+          print("PATCH OK: existing database schema and version were not changed.")
+          PY
+
+      - name: Verify patch markers
         run: |
           set -euo pipefail
           ROOT="build-source/alarab_work/app/src/main/java/com/alarab/accounting"
-
-          echo "========== DATABASE =========="
-          sed -n '1,240p' "$ROOT/data/AlArrabDatabase.kt"
-
-          echo "========== ACCOUNTING ENGINE =========="
-          sed -n '1,260p' "$ROOT/accounting/AccountingEngine.kt"
-
-          echo "========== BUSINESS OPERATIONS =========="
-          sed -n '1,280p' "$ROOT/accounting/BusinessOperations.kt"
-
-          echo "========== ACCOUNTING QUERIES =========="
-          sed -n '1,240p' "$ROOT/accounting/AccountingQueries.kt"
-
-          echo "========== MAIN ACTIVITY: OPERATIONS SCREEN =========="
-          sed -n '300,480p' "$ROOT/MainActivity.kt"
-
-          echo "========== MAIN ACTIVITY: REPORTS AND CUSTOMERS =========="
-          sed -n '590,760p' "$ROOT/MainActivity.kt"
-
-          echo "========== BUSINESS RULES =========="
-          sed -n '1,220p' "$ROOT/accounting/BusinessRules.kt"
+          grep -q "recordManualCustomerDebt" "$ROOT/accounting/BusinessOperations.kt"
+          grep -q "recordDailyExpense" "$ROOT/accounting/BusinessOperations.kt"
+          grep -q "إضافة دين يدوي" "$ROOT/MainActivity.kt"
+          grep -q "مصروف يومي" "$ROOT/MainActivity.kt"
+          echo "Patch verification passed."
 
       - name: Align Java and Kotlin targets to 17
         run: |
@@ -114,7 +247,7 @@ jobs:
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: AlArrab-2.3.1-dashboard-debug-apk
+          name: AlArrab-2.3.2-debt-expenses-debug-apk
           path: build-source/alarab_work/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
