@@ -1,4 +1,4 @@
-name: Build AlArrab 2.3.2 Debt and Expenses APK
+name: Build AlArrab 2.3.3 Debt and Expense Management
 
 on:
   workflow_dispatch:
@@ -9,7 +9,6 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -33,7 +32,7 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Extract source package
+      - name: Extract exact source package
         run: |
           set -euo pipefail
           PACKAGE_ZIP="AlArrab-2.3.1-dashboard-build-package.zip"
@@ -46,74 +45,44 @@ jobs:
           test -f build-source/alarab_work/app/src/main/java/com/alarab/accounting/MainActivity.kt
           test -f build-source/alarab_work/app/src/main/java/com/alarab/accounting/accounting/BusinessOperations.kt
 
-      - name: Apply debt and daily expense patch
+      - name: Apply debt and expense management screens
         run: |
           set -euo pipefail
-          python3 - <<'PY'
+          cat > patch_debt_expenses.py <<'PY'
           from pathlib import Path
           import re
-
-          root = Path("build-source/alarab_work/app/src/main/java/com/alarab/accounting")
-          ops_file = root / "accounting/BusinessOperations.kt"
-          main_file = root / "MainActivity.kt"
-
-          ops = ops_file.read_text(encoding="utf-8")
-          main = main_file.read_text(encoding="utf-8")
-
-          def require_one(pattern, source, label, flags=0):
-              matches = list(re.finditer(pattern, source, flags))
-              if len(matches) != 1:
-                  raise SystemExit(
-                      f"PATCH ERROR: {label}: expected 1 match, found {len(matches)}"
-                  )
-              return matches[0]
-
-          # Add accounting operations once.
-          if "fun recordManualCustomerDebt(" not in ops:
-              pos = ops.rfind("\n}")
-              if pos < 0:
-                  raise SystemExit("PATCH ERROR: BusinessOperations class end not found")
-
-              methods = """
-
-              /** Register a credit sale as a customer receivable. */
-              fun recordManualCustomerDebt(
-                  customerName: String,
-                  phone: String,
-                  reason: String,
-                  amount: Long
-              ): PostingResult {
+          root=Path('build-source/alarab_work/app/src/main/java/com/alarab/accounting')
+          opsf=root/'accounting/BusinessOperations.kt'; mainf=root/'MainActivity.kt'
+          ops=opsf.read_text(); main=mainf.read_text()
+          # Operations methods
+          if 'fun recordManualCustomerDebt(' not in ops:
+              pos=ops.rfind('\n}')
+              assert pos>=0
+              ops=ops[:pos]+'''
+          
+              /** Credit sale: increases customer receivables only; it does not touch the cash drawer. */
+              fun recordManualCustomerDebt(customerName: String, phone: String, reason: String, amount: Long): PostingResult {
                   require(customerName.isNotBlank()) { "أدخل اسم الزبون" }
                   require(reason.isNotBlank()) { "أدخل سبب الدين" }
                   require(amount > 0) { "أدخل مبلغاً صحيحاً" }
-
                   val key = "MANUAL-CUSTOMER-DEBT:${java.util.UUID.randomUUID()}"
                   return engine.post(NewTransaction(
-                      key,
-                      "MANUAL_CUSTOMER_DEBT",
-                      "دين يدوي: ${reason.trim()}",
-                      customerName.trim(),
-                      phone.trim().ifBlank { null },
-                      CurrencyCode.SYP_NEW,
+                      key, "MANUAL_CUSTOMER_DEBT", "دين يدوي: ${reason.trim()}",
+                      customerName.trim(), phone.trim().ifBlank { null }, CurrencyCode.SYP_NEW,
                       listOf(
                           Posting("RECEIVABLES", debit = amount, currency = CurrencyCode.SYP_NEW),
                           Posting("REVENUE", credit = amount, currency = CurrencyCode.SYP_NEW)
                       )
                   ))
               }
-
-              /** Register a cash expense paid from the drawer. */
+          
+              /** Cash expense: debit EXPENSES and credit CASH_SYP in one atomic journal entry. */
               fun recordDailyExpense(reason: String, amount: Long): PostingResult {
                   require(reason.isNotBlank()) { "أدخل سبب المصروف" }
                   require(amount > 0) { "أدخل مبلغاً صحيحاً" }
-
                   val key = "DAILY-EXPENSE:${java.util.UUID.randomUUID()}"
                   return engine.post(NewTransaction(
-                      key,
-                      "DAILY_EXPENSE",
-                      "مصروف يومي: ${reason.trim()}",
-                      null,
-                      null,
+                      key, "DAILY_EXPENSE", "مصروف يومي: ${reason.trim()}", null, null,
                       CurrencyCode.SYP_NEW,
                       listOf(
                           Posting("EXPENSES", debit = amount, currency = CurrencyCode.SYP_NEW),
@@ -121,136 +90,245 @@ jobs:
                       )
                   ))
               }
-          """
-              ops = ops[:pos] + methods + ops[pos:]
-
-          # Add the two choices to the existing operation list.
-          mode_match = require_one(
-              r'(?m)^private val modes = listOf\([^\n]*\)$',
-              main,
-              "operation modes"
-          )
-          mode_line = mode_match.group(0)
-          if "إضافة دين يدوي" not in mode_line:
-              new_mode_line = mode_line[:-1] + ', "إضافة دين يدوي", "مصروف يومي")'
-              main = main[:mode_match.start()] + new_mode_line + main[mode_match.end():]
-
-          # Add reason state.
-          if "var reason by remember" not in main:
-              state_match = require_one(
-                  r'(?m)^([ \t]*)var secondIdentifier by remember \{ mutableStateOf\(""\) \}$',
-                  main,
-                  "secondIdentifier state"
-              )
-              indent = state_match.group(1)
-              state_line = (
-                  state_match.group(0)
-                  + "\n" + indent
-                  + 'var reason by remember { mutableStateOf("") }'
-              )
-              main = main[:state_match.start()] + state_line + main[state_match.end():]
-
-          # Add mode flags.
-          if "val manualDebtMode =" not in main:
-              flag_match = require_one(
-                  r'(?m)^([ \t]*)val serviceMode = mode in listOf\("فاتورة كهرباء", "فاتورة مياه", "فاتورة التعليم العالي"\)$',
-                  main,
-                  "service mode flag"
-              )
-              indent = flag_match.group(1)
-              flags = (
-                  flag_match.group(0)
-                  + "\n" + indent + 'val manualDebtMode = mode == "إضافة دين يدوي"'
-                  + "\n" + indent + 'val expenseMode = mode == "مصروف يومي"'
-              )
-              main = main[:flag_match.start()] + flags + main[flag_match.end():]
-
-          # Insert forms using the existing collection warning as a stable anchor.
-          warning = "يُرفض التحصيل إذا تجاوز الدين المسجل للزبون."
-          warning_pos = main.find(warning)
-          if warning_pos < 0:
-              raise SystemExit("PATCH ERROR: customer collection warning not found")
-
-          branch_pos = main.rfind("else -> {", 0, warning_pos)
-          if branch_pos < 0:
-              raise SystemExit("PATCH ERROR: collection UI branch not found")
-
-          line_start = main.rfind("\n", 0, branch_pos) + 1
-          indent = main[line_start:branch_pos]
-          child = indent + "    "
-
-          if "manualDebtMode ->" not in main:
-              new_branches = (
-                  'manualDebtMode -> {\n'
-                  + child + 'item { Field("اسم الزبون", customer, { customer = it }) }\n'
-                  + child + 'item { Field("رقم هاتف الزبون (اختياري)", identifier, { identifier = it }, KeyboardType.Phone) }\n'
-                  + child + 'item { Field("سبب الدين أو الفاتورة", reason, { reason = it }) }\n'
-                  + child + 'item { Field("مبلغ الدين", amount, { amount = it }, KeyboardType.Number) }\n'
-                  + child + 'item { Text("يسجل الدين على الزبون ولا يضاف إلى الصندوق حتى التحصيل.", color = MaterialTheme.colorScheme.secondary) }\n'
-                  + indent + '}\n'
-                  + indent + 'expenseMode -> {\n'
-                  + child + 'item { Field("سبب المصروف", reason, { reason = it }) }\n'
-                  + child + 'item { Field("المبلغ المصروف من الصندوق", amount, { amount = it }, KeyboardType.Number) }\n'
-                  + child + 'item { Text("يخصم المبلغ من الصندوق ويظهر ضمن مصروفات اليوم.", color = MaterialTheme.colorScheme.secondary) }\n'
-                  + indent + '}\n'
-              )
-              main = main[:line_start] + new_branches + main[line_start:]
-
-          # Match the complete collection line, including nested function-call parentheses.
-          # The previous [^)\n]* expression stopped at toLongOrNull() and caused the failure.
-          save_match = require_one(
-              r'(?m)^([ \t]*)else -> ops\.receiveCustomerPayment\(.*\)$',
-              main,
-              "customer collection save branch"
-          )
-          indent = save_match.group(1)
-          old_call = save_match.group(0).strip()
-          old_arguments = old_call[len("else -> ops.receiveCustomerPayment("):-1]
-
-          save_replacement = (
-              indent + 'manualDebtMode -> ops.recordManualCustomerDebt(\n'
-              + indent + '    customer,\n'
-              + indent + '    identifier,\n'
-              + indent + '    reason,\n'
-              + indent + '    amount.toLongOrNull() ?: error("أدخل مبلغ الدين بشكل صحيح")\n'
-              + indent + ')\n'
-              + indent + 'expenseMode -> ops.recordDailyExpense(\n'
-              + indent + '    reason,\n'
-              + indent + '    amount.toLongOrNull() ?: error("أدخل مبلغ المصروف بشكل صحيح")\n'
-              + indent + ')\n'
-              + indent + 'else -> ops.receiveCustomerPayment(' + old_arguments + ')'
-          )
-
-          main = main[:save_match.start()] + save_replacement + main[save_match.end():]
-
-          # Clear reason after a successful save.
-          if 'reference = "" }' in main and 'reason = ""' not in main:
-              main = main.replace(
-                  'reference = "" }',
-                  'reference = ""; reason = "" }',
-                  1
-              )
-
-          # Write files only after validating every required anchor.
-          ops_file.write_text(ops, encoding="utf-8")
-          main_file.write_text(main, encoding="utf-8")
-
-          print("PATCH OK: manual debt operation.")
-          print("PATCH OK: daily cash expense operation.")
-          print("PATCH OK: existing collection operation preserved.")
+          '''+ops[pos:]
+          
+          # navigation routes
+          if '"الديون" -> DebtManagementScreen' not in main:
+              anchor='''                "التقارير" -> ReportsScreen(database, Modifier.padding(padding))
+                          else -> BackupRestoreScreen(database, Modifier.padding(padding)) { activity?.recreate() }'''
+              assert main.count(anchor)==1
+              main=main.replace(anchor,'''                "التقارير" -> ReportsScreen(database, Modifier.padding(padding))
+                          "الديون" -> DebtManagementScreen(database, Modifier.padding(padding))
+                          "المصروفات" -> ExpenseManagementScreen(database, Modifier.padding(padding))
+                          else -> BackupRestoreScreen(database, Modifier.padding(padding)) { activity?.recreate() }''')
+          
+          # Dashboard quick access cards
+          if 'DashboardAction("إدارة الديون"' not in main:
+              anchor='''        item {
+                      Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                          DashboardAction("مطابقة الحسابات", "مراجعة الأرصدة", Modifier.weight(1f)) { onNavigate("مطابقة") }
+                          DashboardAction("نسخ احتياطي", "حماية بياناتك", Modifier.weight(1f)) { onNavigate("النسخ الاحتياطي") }
+                      }
+                  }'''
+              assert main.count(anchor)==1
+              main=main.replace(anchor,anchor+'''\n        item {
+                      Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                          DashboardAction("إدارة الديون", "بحث وكشف حساب وتحصيل", Modifier.weight(1f)) { onNavigate("الديون") }
+                          DashboardAction("إدارة المصروفات", "تسجيل ومراجعة مصروفات الصندوق", Modifier.weight(1f)) { onNavigate("المصروفات") }
+                      }
+                  }''')
+          
+          # Add composables before PriceBanner
+          if 'private fun DebtManagementScreen(' not in main:
+              anchor='''@Composable
+          private fun PriceBanner(title: String, subtitle: String) {'''
+              assert main.count(anchor)==1
+              screens=r'''
+          private data class DebtCustomerRow(val name: String, val balance: Long, val phone: String)
+          private data class DebtLedgerRow(val time: Long, val description: String, val type: String, val amount: Long, val identifier: String)
+          private data class ExpenseLedgerRow(val time: Long, val description: String, val amount: Long)
+          
+          @Composable
+          private fun DebtManagementScreen(database: AlArrabDatabase, modifier: Modifier = Modifier) {
+              val ops = remember(database) { BusinessOperations(database) }
+              val scope = rememberCoroutineScope()
+              var search by remember { mutableStateOf("") }
+              var customers by remember { mutableStateOf(emptyList<DebtCustomerRow>()) }
+              var selected by remember { mutableStateOf("") }
+              var ledger by remember { mutableStateOf(emptyList<DebtLedgerRow>()) }
+              var name by remember { mutableStateOf("") }
+              var phone by remember { mutableStateOf("") }
+              var reason by remember { mutableStateOf("") }
+              var amount by remember { mutableStateOf("") }
+              var cash by remember { mutableStateOf("") }
+              var fayad by remember { mutableStateOf("") }
+              var khaled by remember { mutableStateOf("") }
+              var feedback by remember { mutableStateOf("") }
+              var busy by remember { mutableStateOf(false) }
+              var refresh by remember { mutableIntStateOf(0) }
+          
+              LaunchedEffect(database, refresh, search) {
+                  customers = withContext(Dispatchers.IO) {
+                      val result = mutableListOf<DebtCustomerRow>()
+                      database.readableDatabase.rawQuery(
+                          """SELECT t.customer_name, SUM(j.debit-j.credit) AS balance,
+                             COALESCE((SELECT t2.identifier FROM transactions t2
+                               WHERE t2.customer_name=t.customer_name AND t2.identifier IS NOT NULL AND t2.identifier!=''
+                               ORDER BY t2.created_at DESC LIMIT 1),'') AS phone
+                             FROM journal_entries j JOIN transactions t ON t.id=j.transaction_id
+                             WHERE j.account_id='RECEIVABLES' AND j.currency='SYP_NEW'
+                               AND t.status IN ('POSTED','REVERSED') AND t.customer_name IS NOT NULL AND TRIM(t.customer_name)!=''
+                             GROUP BY t.customer_name HAVING SUM(j.debit-j.credit)>0 ORDER BY t.customer_name""", null
+                      ).use { c ->
+                          while(c.moveToNext()) result += DebtCustomerRow(c.getString(0), c.getLong(1), c.getString(2))
+                      }
+                      result.filter { search.isBlank() || it.name.contains(search.trim(), true) || it.phone.contains(search.trim(), true) }
+                  }
+                  if (selected.isNotBlank()) {
+                      ledger = withContext(Dispatchers.IO) {
+                          val rows= mutableListOf<DebtLedgerRow>()
+                          database.readableDatabase.rawQuery(
+                              """SELECT t.created_at,t.description,t.transaction_type,
+                                 COALESCE(SUM(CASE WHEN j.account_id='RECEIVABLES' THEN j.debit-j.credit ELSE 0 END),0),
+                                 COALESCE(t.identifier,'')
+                                 FROM transactions t LEFT JOIN journal_entries j ON j.transaction_id=t.id
+                                 WHERE t.customer_name=? AND t.status IN ('POSTED','REVERSED')
+                                   AND EXISTS(SELECT 1 FROM journal_entries r WHERE r.transaction_id=t.id AND r.account_id='RECEIVABLES')
+                                 GROUP BY t.id ORDER BY t.created_at DESC""", arrayOf(selected)
+                          ).use { c -> while(c.moveToNext()) rows += DebtLedgerRow(c.getLong(0),c.getString(1),c.getString(2),c.getLong(3),c.getString(4)) }
+                          rows
+                      }
+                  } else ledger= emptyList()
+              }
+          
+              LazyColumn(modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                  item { Text("إدارة الديون", style=MaterialTheme.typography.headlineSmall, fontWeight=FontWeight.ExtraBold) }
+                  item { Text("ابحث باسم الزبون أو رقم هاتفه، ثم افتح كشف حسابه لمراجعة الفواتير والتحصيلات والمتبقي.", color=MaterialTheme.colorScheme.onSurfaceVariant) }
+                  item { Field("بحث عن زبون مدين", search, { search=it }) }
+                  item { Text("الزبائن المدينون: ${customers.size} • الإجمالي: ${customers.sumOf { it.balance }} ل.س", color=MaterialTheme.colorScheme.secondary, fontWeight=FontWeight.Bold) }
+                  items(customers) { customer ->
+                      Card(onClick={ selected=customer.name; feedback="" }, colors=CardDefaults.cardColors(containerColor=if(selected==customer.name) Color(0xFF29496E) else Color(0xFF19283D))) {
+                          Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment=Alignment.CenterVertically) {
+                              Column(Modifier.weight(1f)) {
+                                  Text(customer.name, fontWeight=FontWeight.Bold, color=Color.White)
+                                  if(customer.phone.isNotBlank()) Text(customer.phone, style=MaterialTheme.typography.bodySmall, color=Color(0xFFB9CBE0))
+                              }
+                              Text("${customer.balance} ل.س", color=Color(0xFFE2B65C), fontWeight=FontWeight.Bold)
+                          }
+                      }
+                  }
+                  if(selected.isNotBlank()) {
+                      item { HorizontalDivider() }
+                      item { Text("كشف حساب: $selected", style=MaterialTheme.typography.titleLarge, fontWeight=FontWeight.Bold) }
+                      item { Text("إجمالي الدين: ${ledger.filter { it.amount>0 }.sumOf { it.amount }} ل.س  •  إجمالي التحصيل: ${-ledger.filter { it.amount<0 }.sumOf { it.amount }} ل.س  •  المتبقي: ${ledger.sumOf { it.amount }} ل.س", color=MaterialTheme.colorScheme.secondary, fontWeight=FontWeight.Bold) }
+                      items(ledger) { row ->
+                          Card(colors=CardDefaults.cardColors(containerColor=Color(0xFF19283D))) {
+                              Column(Modifier.fillMaxWidth().padding(11.dp), verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                                  Text(row.description, fontWeight=FontWeight.SemiBold)
+                                  Text(java.text.SimpleDateFormat("yyyy/MM/dd  HH:mm", java.util.Locale("ar")).format(java.util.Date(row.time))+if(row.identifier.isNotBlank()) " • ${row.identifier}" else "", style=MaterialTheme.typography.bodySmall, color=Color(0xFFB9CBE0))
+                                  Text((if(row.amount>=0) "دين +" else "تحصيل ")+"${kotlin.math.abs(row.amount)} ل.س", color=if(row.amount>=0) Color(0xFFFFC66D) else Color(0xFF8ED6B0), fontWeight=FontWeight.Bold)
+                              }
+                          }
+                      }
+                      item { Text("تسجيل تحصيل لهذا الزبون", style=MaterialTheme.typography.titleMedium, fontWeight=FontWeight.Bold) }
+                      item { Field("نقداً في الصندوق",cash,{cash=it},KeyboardType.Number) }
+                      item { Field("شام كاش فياض",fayad,{fayad=it},KeyboardType.Number) }
+                      item { Field("شام كاش خالد",khaled,{khaled=it},KeyboardType.Number) }
+                      item { Text("يُخصم التحصيل من ذمة الزبون ويُضاف إلى الحسابات التي حددتها فقط.", color=MaterialTheme.colorScheme.onSurfaceVariant, style=MaterialTheme.typography.bodySmall) }
+                      item {
+                          Button(enabled=!busy && ((cash.toLongOrNull()?:0)+(fayad.toLongOrNull()?:0)+(khaled.toLongOrNull()?:0)>0), onClick={
+                              busy=true
+                              scope.launch {
+                                  val result=withContext(Dispatchers.IO){ runCatching {
+                                      ops.receiveCustomerPayment(cash.toLongOrNull()?:0L,fayad.toLongOrNull()?:0L,khaled.toLongOrNull()?:0L,selected,"DEBT-MGMT-${System.currentTimeMillis()}-${java.util.UUID.randomUUID()}")
+                                  }}
+                                  feedback=result.fold({ if(it is PostingResult.Saved) "تم تسجيل التحصيل بنجاح" else "هذه الحركة مسجلة مسبقاً" },{"تعذر التحصيل: ${it.message}"})
+                                  if(result.isSuccess){cash="";fayad="";khaled="";refresh++}
+                                  busy=false
+                              }
+                          },modifier=Modifier.fillMaxWidth()) { Text(if(busy) "جارٍ الحفظ..." else "حفظ التحصيل") }
+                      }
+                      item { TextButton(onClick={selected="";ledger=emptyList()}) { Text("إغلاق كشف الحساب") } }
+                  }
+                  item { HorizontalDivider() }
+                  item { Text("إضافة دين جديد", style=MaterialTheme.typography.titleLarge, fontWeight=FontWeight.Bold) }
+                  item { Field("اسم الزبون",name,{name=it}) }
+                  item { Field("رقم الهاتف (اختياري)",phone,{phone=it},KeyboardType.Phone) }
+                  item { Field("سبب الدين أو وصف الفاتورة",reason,{reason=it}) }
+                  item { Field("مبلغ الدين بالليرة الجديدة",amount,{amount=it},KeyboardType.Number) }
+                  item {
+                      Button(enabled=!busy,onClick={
+                          busy=true
+                          scope.launch {
+                              val result=withContext(Dispatchers.IO){runCatching{ops.recordManualCustomerDebt(name,phone,reason,amount.toLongOrNull()?:error("أدخل مبلغاً صحيحاً"))}}
+                              feedback=result.fold({if(it is PostingResult.Saved) "تم تسجيل الدين على الزبون دون إضافة مبلغ إلى الصندوق" else "الحركة مسجلة مسبقاً"},{"تعذر تسجيل الدين: ${it.message}"})
+                              if(result.isSuccess){name="";phone="";reason="";amount="";refresh++}
+                              busy=false
+                          }
+                      },modifier=Modifier.fillMaxWidth()) { Text("تسجيل الدين") }
+                  }
+                  if(feedback.isNotBlank()) item { Text(feedback,color=if(feedback.startsWith("تم")) Color(0xFF8ED6B0) else MaterialTheme.colorScheme.error) }
+              }
+          }
+          
+          @Composable
+          private fun ExpenseManagementScreen(database: AlArrabDatabase, modifier: Modifier = Modifier) {
+              val ops= remember(database){BusinessOperations(database)}
+              val scope= rememberCoroutineScope()
+              var reason by remember{mutableStateOf("")}
+              var amount by remember{mutableStateOf("")}
+              var rows by remember{mutableStateOf(emptyList<ExpenseLedgerRow>())}
+              var feedback by remember{mutableStateOf("")}
+              var busy by remember{mutableStateOf(false)}
+              var refresh by remember{mutableIntStateOf(0)}
+              LaunchedEffect(database,refresh) {
+                  rows=withContext(Dispatchers.IO){
+                      val result=mutableListOf<ExpenseLedgerRow>()
+                      database.readableDatabase.rawQuery(
+                          """SELECT t.created_at,t.description,COALESCE(SUM(j.debit),0)
+                             FROM transactions t JOIN journal_entries j ON j.transaction_id=t.id
+                             WHERE t.transaction_type='DAILY_EXPENSE' AND t.status='POSTED' AND j.account_id='EXPENSES'
+                             GROUP BY t.id ORDER BY t.created_at DESC LIMIT 100""",null
+                      ).use{c->while(c.moveToNext()) result+=ExpenseLedgerRow(c.getLong(0),c.getString(1),c.getLong(2))}
+                      result
+                  }
+              }
+              LazyColumn(modifier.fillMaxSize().padding(14.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                  item{Text("إدارة المصروفات",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.ExtraBold)}
+                  item{Text("كل مصروف مسجل يخصم من الصندوق النقدي ويظهر في حساب المصروفات ويؤثر على صافي الربح.",color=MaterialTheme.colorScheme.onSurfaceVariant)}
+                  item{Field("سبب المصروف",reason,{reason=it})}
+                  item{Field("المبلغ بالليرة السورية الجديدة",amount,{amount=it},KeyboardType.Number)}
+                  item{
+                      Button(enabled=!busy,onClick={
+                          busy=true
+                          scope.launch{
+                              val result=withContext(Dispatchers.IO){runCatching{ops.recordDailyExpense(reason,amount.toLongOrNull()?:error("أدخل مبلغاً صحيحاً"))}}
+                              feedback=result.fold({if(it is PostingResult.Saved) "تم تسجيل المصروف وخصمه من الصندوق" else "الحركة مسجلة مسبقاً"},{"تعذر تسجيل المصروف: ${it.message}"})
+                              if(result.isSuccess){reason="";amount="";refresh++}
+                              busy=false
+                          }
+                      },modifier=Modifier.fillMaxWidth()){Text(if(busy) "جارٍ الحفظ..." else "حفظ المصروف")}
+                  }
+                  if(feedback.isNotBlank()) item{Text(feedback,color=if(feedback.startsWith("تم")) Color(0xFF8ED6B0) else MaterialTheme.colorScheme.error)}
+                  item{HorizontalDivider()}
+                  item{Text("سجل المصروفات الأخيرة",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)}
+                  item{Text("إجمالي المعروض: ${rows.sumOf{it.amount}} ل.س • عدد الحركات: ${rows.size}",color=MaterialTheme.colorScheme.secondary,fontWeight=FontWeight.Bold)}
+                  items(rows){row->
+                      Card(colors=CardDefaults.cardColors(containerColor=Color(0xFF19283D))){
+                          Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically){
+                              Column(Modifier.weight(1f)){
+                                  Text(row.description,fontWeight=FontWeight.SemiBold)
+                                  Text(java.text.SimpleDateFormat("yyyy/MM/dd  HH:mm",java.util.Locale("ar")).format(java.util.Date(row.time)),style=MaterialTheme.typography.bodySmall,color=Color(0xFFB9CBE0))
+                              }
+                              Text("-${row.amount} ل.س",color=Color(0xFFFFC66D),fontWeight=FontWeight.Bold)
+                          }
+                      }
+                  }
+              }
+          }
+          
+          '''
+              main=main.replace(anchor,screens+anchor)
+          
+          opsf.write_text(ops); mainf.write_text(main)
+          print('PATCH OK')
+          print('operations:', 'recordManualCustomerDebt' in ops, 'recordDailyExpense' in ops)
+          print('routes:', '"الديون" -> DebtManagementScreen' in main, '"المصروفات" -> ExpenseManagementScreen' in main)
           PY
+          python3 patch_debt_expenses.py
 
-      - name: Verify patch markers
+      - name: Verify accounting and screen patch
         run: |
           set -euo pipefail
           ROOT="build-source/alarab_work/app/src/main/java/com/alarab/accounting"
           grep -q "recordManualCustomerDebt" "$ROOT/accounting/BusinessOperations.kt"
           grep -q "recordDailyExpense" "$ROOT/accounting/BusinessOperations.kt"
-          grep -q "إضافة دين يدوي" "$ROOT/MainActivity.kt"
-          grep -q "مصروف يومي" "$ROOT/MainActivity.kt"
-          grep -q "manualDebtMode ->" "$ROOT/MainActivity.kt"
-          grep -q "expenseMode ->" "$ROOT/MainActivity.kt"
-          echo "Patch verification passed."
+          grep -q "private fun DebtManagementScreen" "$ROOT/MainActivity.kt"
+          grep -q "private fun ExpenseManagementScreen" "$ROOT/MainActivity.kt"
+          grep -q '"الديون" -> DebtManagementScreen' "$ROOT/MainActivity.kt"
+          grep -q '"المصروفات" -> ExpenseManagementScreen' "$ROOT/MainActivity.kt"
+          grep -q 'ops.receiveCustomerPayment' "$ROOT/MainActivity.kt"
+          echo "Debt and expense management patch verified."
 
       - name: Align Java and Kotlin targets to 17
         run: |
@@ -267,9 +345,7 @@ jobs:
                       targetCompatibility = "17"
                   }
                   project.tasks.configureEach { task ->
-                      if (task.hasProperty("kotlinOptions")) {
-                          task.kotlinOptions.jvmTarget = "17"
-                      }
+                      if (task.hasProperty("kotlinOptions")) task.kotlinOptions.jvmTarget = "17"
                   }
               }
           }
@@ -277,10 +353,8 @@ jobs:
 
       - name: Build debug APK
         run: |
-          gradle --no-daemon \
-            --init-script "$GITHUB_WORKSPACE/force-jvm17.init.gradle" \
-            -p build-source/alarab_work \
-            clean assembleDebug
+          gradle --no-daemon --init-script "$GITHUB_WORKSPACE/force-jvm17.init.gradle" \
+            -p build-source/alarab_work clean assembleDebug
 
       - name: Verify APK output
         run: |
@@ -289,10 +363,10 @@ jobs:
           test -s "$APK"
           ls -lh "$APK"
 
-      - name: Upload debug APK
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: AlArrab-2.3.2-debt-expenses-debug-apk
+          name: AlArrab-2.3.3-debt-expense-management-debug-apk
           path: build-source/alarab_work/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
