@@ -1,0 +1,42 @@
+name: Export AlArrab Source For Debt Screens
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract exact app source
+        run: |
+          set -euo pipefail
+          mkdir -p package-files source-review
+          unzip -q "AlArrab-2.3.1-dashboard-build-package.zip" -d package-files
+          SOURCE_ZIP="$(find package-files -type f -name 'AlArrab-source-2.3.1-dashboard.zip' -print -quit)"
+          test -n "$SOURCE_ZIP"
+          unzip -q "$SOURCE_ZIP" -d source-review
+          APP="$(find source-review -type f -name MainActivity.kt -print -quit)"
+          test -n "$APP"
+          PROJECT="$(dirname "$(dirname "$(dirname "$(dirname "$APP")")")")"
+          echo "Located MainActivity: $APP"
+          mkdir -p review-files
+          cp "$APP" review-files/MainActivity.kt
+          find "$(dirname "$APP")" -type f -name '*.kt' -exec cp --parents {} review-files/ \;
+          find "$PROJECT" -maxdepth 3 -type f \( -name '*.gradle' -o -name '*.gradle.kts' -o -name 'gradle.properties' \) -exec cp --parents {} review-files/ \;
+          (cd review-files && zip -qr ../AlArrab-source-review.zip .)
+          test -s AlArrab-source-review.zip
+          ls -lh AlArrab-source-review.zip
+
+      - name: Upload exact source review package
+        uses: actions/upload-artifact@v4
+        with:
+          name: AlArrab-source-review-for-debt-screens
+          path: AlArrab-source-review.zip
+          if-no-files-found: error
+          retention-days: 7
