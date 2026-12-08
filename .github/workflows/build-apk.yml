@@ -69,7 +69,7 @@ jobs:
                   )
               return matches[0]
 
-          # Add the accounting methods once, before the class closing brace.
+          # Add accounting operations once.
           if "fun recordManualCustomerDebt(" not in ops:
               pos = ops.rfind("\n}")
               if pos < 0:
@@ -77,7 +77,7 @@ jobs:
 
               methods = """
 
-              /** Record a manual credit sale as customer receivable and revenue. */
+              /** Register a credit sale as a customer receivable. */
               fun recordManualCustomerDebt(
                   customerName: String,
                   phone: String,
@@ -103,7 +103,7 @@ jobs:
                   ))
               }
 
-              /** Record an expense paid from the cash drawer. */
+              /** Register a cash expense paid from the drawer. */
               fun recordDailyExpense(reason: String, amount: Long): PostingResult {
                   require(reason.isNotBlank()) { "أدخل سبب المصروف" }
                   require(amount > 0) { "أدخل مبلغاً صحيحاً" }
@@ -125,7 +125,7 @@ jobs:
           """
               ops = ops[:pos] + methods + ops[pos:]
 
-          # Add the two operation choices without replacing the existing list.
+          # Add the two choices to the existing operation list.
           mode_match = require_one(
               r'(?m)^private val modes = listOf\([^\n]*\)$',
               main,
@@ -136,7 +136,7 @@ jobs:
               new_mode_line = mode_line[:-1] + ', "إضافة دين يدوي", "مصروف يومي")'
               main = main[:mode_match.start()] + new_mode_line + main[mode_match.end():]
 
-          # Add the reason field state.
+          # Add reason state.
           if "var reason by remember" not in main:
               state_match = require_one(
                   r'(?m)^([ \t]*)var secondIdentifier by remember \{ mutableStateOf\(""\) \}$',
@@ -146,13 +146,12 @@ jobs:
               indent = state_match.group(1)
               state_line = (
                   state_match.group(0)
-                  + "\n"
-                  + indent
+                  + "\n" + indent
                   + 'var reason by remember { mutableStateOf("") }'
               )
               main = main[:state_match.start()] + state_line + main[state_match.end():]
 
-          # Add the operation mode flags.
+          # Add mode flags.
           if "val manualDebtMode =" not in main:
               flag_match = require_one(
                   r'(?m)^([ \t]*)val serviceMode = mode in listOf\("فاتورة كهرباء", "فاتورة مياه", "فاتورة التعليم العالي"\)$',
@@ -162,53 +161,48 @@ jobs:
               indent = flag_match.group(1)
               flags = (
                   flag_match.group(0)
-                  + "\n"
-                  + indent + 'val manualDebtMode = mode == "إضافة دين يدوي"'
-                  + "\n"
-                  + indent + 'val expenseMode = mode == "مصروف يومي"'
+                  + "\n" + indent + 'val manualDebtMode = mode == "إضافة دين يدوي"'
+                  + "\n" + indent + 'val expenseMode = mode == "مصروف يومي"'
               )
               main = main[:flag_match.start()] + flags + main[flag_match.end():]
 
-          # Insert the two forms immediately before the existing collection form.
-          screen_start = main.index("private fun OperationsScreen")
-          ui_start = main.index("        when {", screen_start)
-          ui_end = main.index("        item {\n            Button", ui_start)
-          ui = main[ui_start:ui_end]
+          # Insert forms using the existing collection warning as a stable anchor.
+          warning = "يُرفض التحصيل إذا تجاوز الدين المسجل للزبون."
+          warning_pos = main.find(warning)
+          if warning_pos < 0:
+              raise SystemExit("PATCH ERROR: customer collection warning not found")
 
-          ui_pattern = (
-              r'(?m)^([ \t]*)else -> \{\n'
-              r'([ \t]*)item \{ Field\("اسم الزبون", customer, \{ customer = it \}\) \}\n'
-              r'([ \t]*)item \{ Field\("مرجع التحصيل", reference, \{ reference = it \}\) \}'
+          branch_pos = main.rfind("else -> {", 0, warning_pos)
+          if branch_pos < 0:
+              raise SystemExit("PATCH ERROR: collection UI branch not found")
+
+          line_start = main.rfind("\n", 0, branch_pos) + 1
+          indent = main[line_start:branch_pos]
+          child = indent + "    "
+
+          if "manualDebtMode ->" not in main:
+              new_branches = (
+                  'manualDebtMode -> {\n'
+                  + child + 'item { Field("اسم الزبون", customer, { customer = it }) }\n'
+                  + child + 'item { Field("رقم هاتف الزبون (اختياري)", identifier, { identifier = it }, KeyboardType.Phone) }\n'
+                  + child + 'item { Field("سبب الدين أو الفاتورة", reason, { reason = it }) }\n'
+                  + child + 'item { Field("مبلغ الدين", amount, { amount = it }, KeyboardType.Number) }\n'
+                  + child + 'item { Text("يسجل الدين على الزبون ولا يضاف إلى الصندوق حتى التحصيل.", color = MaterialTheme.colorScheme.secondary) }\n'
+                  + indent + '}\n'
+                  + indent + 'expenseMode -> {\n'
+                  + child + 'item { Field("سبب المصروف", reason, { reason = it }) }\n'
+                  + child + 'item { Field("المبلغ المصروف من الصندوق", amount, { amount = it }, KeyboardType.Number) }\n'
+                  + child + 'item { Text("يخصم المبلغ من الصندوق ويظهر ضمن مصروفات اليوم.", color = MaterialTheme.colorScheme.secondary) }\n'
+                  + indent + '}\n'
+              )
+              main = main[:line_start] + new_branches + main[line_start:]
+
+          # Add saving branches before the existing collection call.
+          save_match = require_one(
+              r'(?m)^([ \t]*)else -> ops\.receiveCustomerPayment\(([^)\n]*)\)$',
+              main,
+              "customer collection save branch"
           )
-          ui_match = require_one(ui_pattern, ui, "customer collection form")
-          indent = ui_match.group(1)
-          child_indent = ui_match.group(2)
-          child_indent2 = ui_match.group(3)
-
-          ui_replacement = (
-              indent + 'manualDebtMode -> {\n'
-              + child_indent + 'item { Field("اسم الزبون", customer, { customer = it }) }\n'
-              + child_indent + 'item { Field("رقم هاتف الزبون (اختياري)", identifier, { identifier = it }, KeyboardType.Phone) }\n'
-              + child_indent + 'item { Field("سبب الدين أو الفاتورة", reason, { reason = it }) }\n'
-              + child_indent + 'item { Field("مبلغ الدين", amount, { amount = it }, KeyboardType.Number) }\n'
-              + child_indent + 'item { Text("يسجل الدين على الزبون ولا يضاف إلى الصندوق حتى التحصيل.", color = MaterialTheme.colorScheme.secondary) }\n'
-              + indent + '}\n'
-              + indent + 'expenseMode -> {\n'
-              + child_indent + 'item { Field("سبب المصروف", reason, { reason = it }) }\n'
-              + child_indent + 'item { Field("المبلغ المصروف من الصندوق", amount, { amount = it }, KeyboardType.Number) }\n'
-              + child_indent + 'item { Text("يخصم المبلغ من الصندوق ويظهر ضمن مصروفات اليوم.", color = MaterialTheme.colorScheme.secondary) }\n'
-              + indent + '}\n'
-              + indent + 'else -> {\n'
-              + child_indent + 'item { Field("اسم الزبون", customer, { customer = it }) }\n'
-              + child_indent2 + 'item { Field("مرجع التحصيل", reference, { reference = it }) }'
-          )
-
-          ui = ui[:ui_match.start()] + ui_replacement + ui[ui_match.end():]
-          main = main[:ui_start] + ui + main[ui_end:]
-
-          # Add saving logic before the existing customer collection branch.
-          save_pattern = r'(?m)^([ \t]*)else -> ops\.receiveCustomerPayment\(([^\n]*)\)$'
-          save_match = require_one(save_pattern, main, "customer collection save branch")
           indent = save_match.group(1)
           old_arguments = save_match.group(2)
 
@@ -223,28 +217,26 @@ jobs:
               + indent + '    reason,\n'
               + indent + '    amount.toLongOrNull() ?: error("أدخل مبلغ المصروف بشكل صحيح")\n'
               + indent + ')\n'
-              + indent + 'else -> ops.receiveCustomerPayment(' + old_arguments
+              + indent + 'else -> ops.receiveCustomerPayment(' + old_arguments + ')'
           )
 
           main = main[:save_match.start()] + save_replacement + main[save_match.end():]
 
-          # Clear the reason after a successful save.
-          reset_match = require_one(
-              r'(?m)^([ \t]*)if \(result\.isSuccess\) \{ amount = ""; interfaceCredit = ""; price = ""; cash = ""; fayad = ""; khaled = ""; identifier = ""; secondIdentifier = ""; reference = "" \}$',
-              main,
-              "successful save reset"
-          )
-          reset_line = reset_match.group(0)
-          reset_line = reset_line[:-2] + '; reason = "" }'
-          main = main[:reset_match.start()] + reset_line + main[reset_match.end():]
+          # Clear reason after a successful save.
+          if "reference = \"\" }" in main and "reason = \"\"" not in main:
+              main = main.replace(
+                  'reference = "" }',
+                  'reference = ""; reason = "" }',
+                  1
+              )
 
-          # Write only after all source anchors have been validated.
+          # Write files only after validating every required anchor.
           ops_file.write_text(ops, encoding="utf-8")
           main_file.write_text(main, encoding="utf-8")
 
-          print("PATCH OK: manual customer debt operation added.")
-          print("PATCH OK: daily cash expense operation added.")
-          print("PATCH OK: existing customer collection operation preserved.")
+          print("PATCH OK: manual debt operation.")
+          print("PATCH OK: daily cash expense operation.")
+          print("PATCH OK: existing collection operation preserved.")
           PY
 
       - name: Verify patch markers
