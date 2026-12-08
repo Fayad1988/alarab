@@ -1,5 +1,5 @@
 
-name: Build AlArrab 2.3.0 APK
+name: Build AlArrab 2.3.1 Dashboard APK
 
 on:
   workflow_dispatch:
@@ -7,10 +7,12 @@ on:
 permissions:
   contents: read
 
+env:
+  SOURCE_ZIP: AlArrab-source-2.3.1-dashboard.zip
+
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -26,49 +28,59 @@ jobs:
 
       - name: Install Android SDK packages
         run: |
-          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          yes | sdkmanager --licenses || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
 
-      - name: Set up Gradle
+      - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Check source archive
+      - name: Validate and extract source
         run: |
-          test -f AlArrab-source-2.3.0-backup-restore-ui.zip
-
-      - name: Extract source
-        run: |
+          set -euo pipefail
+          test -s "$SOURCE_ZIP"
+          unzip -t "$SOURCE_ZIP"
           mkdir -p build-source
-          unzip -q AlArrab-source-2.3.0-backup-restore-ui.zip -d build-source
+          unzip -q "$SOURCE_ZIP" -d build-source
           test -f build-source/alarab_work/settings.gradle.kts
           test -f build-source/alarab_work/app/build.gradle.kts
 
-      - name: Force Java and Kotlin JVM 17
+      - name: Align Java and Kotlin targets to 17
         run: |
-          cat >> build-source/alarab_work/app/build.gradle.kts <<'EOF'
-
-          android {
-              compileOptions {
-                  sourceCompatibility = JavaVersion.VERSION_17
-                  targetCompatibility = JavaVersion.VERSION_17
-              }
-          }
-
-          kotlin {
-              compilerOptions {
-                  jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+          cat > "$GITHUB_WORKSPACE/force-jvm17.init.gradle" <<'EOF'
+          allprojects {
+              afterEvaluate { project ->
+                  def androidExt = project.extensions.findByName("android")
+                  if (androidExt != null) {
+                      androidExt.compileOptions.sourceCompatibility = JavaVersion.VERSION_17
+                      androidExt.compileOptions.targetCompatibility = JavaVersion.VERSION_17
+                  }
+                  project.tasks.withType(org.gradle.api.tasks.compile.JavaCompile).configureEach {
+                      sourceCompatibility = "17"
+                      targetCompatibility = "17"
+                  }
+                  project.tasks.configureEach { task ->
+                      if (task.hasProperty("kotlinOptions")) {
+                          task.kotlinOptions.jvmTarget = "17"
+                      }
+                  }
               }
           }
           EOF
 
-      - name: Build APK
-        run: |
-          gradle --no-daemon -p build-source/alarab_work clean assembleDebug
+      - name: Build debug APK
+        run: gradle --no-daemon --init-script "$GITHUB_WORKSPACE/force-jvm17.init.gradle" -p build-source/alarab_work clean assembleDebug
 
-      - name: Upload APK
+      - name: Verify APK output
+        run: |
+          test -s build-source/alarab_work/app/build/outputs/apk/debug/app-debug.apk
+          ls -lh build-source/alarab_work/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: AlArrab-2.3.0-debug-apk
+          name: AlArrab-2.3.1-dashboard-debug-apk
           path: build-source/alarab_work/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 14
