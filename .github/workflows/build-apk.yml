@@ -52,6 +52,7 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           from pathlib import Path
+          import re
 
           root = Path("build-source/alarab_work/app/src/main/java/com/alarab/accounting")
           ops_file = root / "accounting/BusinessOperations.kt"
@@ -60,13 +61,15 @@ jobs:
           ops = ops_file.read_text(encoding="utf-8")
           main = main_file.read_text(encoding="utf-8")
 
-          def replace_once(source, old, new, label):
-              count = source.count(old)
-              if count != 1:
-                  raise SystemExit(f"PATCH ERROR: {label}: expected 1 match, found {count}")
-              return source.replace(old, new, 1)
+          def require_one(pattern, source, label, flags=0):
+              matches = list(re.finditer(pattern, source, flags))
+              if len(matches) != 1:
+                  raise SystemExit(
+                      f"PATCH ERROR: {label}: expected 1 match, found {len(matches)}"
+                  )
+              return matches[0]
 
-          # Add accounting operations before the BusinessOperations class closing brace.
+          # Add the accounting methods once, before the class closing brace.
           if "fun recordManualCustomerDebt(" not in ops:
               pos = ops.rfind("\n}")
               if pos < 0:
@@ -74,7 +77,7 @@ jobs:
 
               methods = """
 
-              /** A manual credit sale: increases customer receivables without receiving cash. */
+              /** Record a manual credit sale as customer receivable and revenue. */
               fun recordManualCustomerDebt(
                   customerName: String,
                   phone: String,
@@ -100,7 +103,7 @@ jobs:
                   ))
               }
 
-              /** Daily expense paid directly from the cash drawer. */
+              /** Record an expense paid from the cash drawer. */
               fun recordDailyExpense(reason: String, amount: Long): PostingResult {
                   require(reason.isNotBlank()) { "أدخل سبب المصروف" }
                   require(amount > 0) { "أدخل مبلغاً صحيحاً" }
@@ -121,82 +124,127 @@ jobs:
               }
           """
               ops = ops[:pos] + methods + ops[pos:]
-          else:
-              print("Accounting methods already exist; keeping them.")
 
+          # Add the two operation choices without replacing the existing list.
+          mode_match = require_one(
+              r'(?m)^private val modes = listOf\([^\n]*\)$',
+              main,
+              "operation modes"
+          )
+          mode_line = mode_match.group(0)
+          if "إضافة دين يدوي" not in mode_line:
+              new_mode_line = mode_line[:-1] + ', "إضافة دين يدوي", "مصروف يومي")'
+              main = main[:mode_match.start()] + new_mode_line + main[mode_match.end():]
+
+          # Add the reason field state.
+          if "var reason by remember" not in main:
+              state_match = require_one(
+                  r'(?m)^([ \t]*)var secondIdentifier by remember \{ mutableStateOf\(""\) \}$',
+                  main,
+                  "secondIdentifier state"
+              )
+              indent = state_match.group(1)
+              state_line = (
+                  state_match.group(0)
+                  + "\n"
+                  + indent
+                  + 'var reason by remember { mutableStateOf("") }'
+              )
+              main = main[:state_match.start()] + state_line + main[state_match.end():]
+
+          # Add the operation mode flags.
+          if "val manualDebtMode =" not in main:
+              flag_match = require_one(
+                  r'(?m)^([ \t]*)val serviceMode = mode in listOf\("فاتورة كهرباء", "فاتورة مياه", "فاتورة التعليم العالي"\)$',
+                  main,
+                  "service mode flag"
+              )
+              indent = flag_match.group(1)
+              flags = (
+                  flag_match.group(0)
+                  + "\n"
+                  + indent + 'val manualDebtMode = mode == "إضافة دين يدوي"'
+                  + "\n"
+                  + indent + 'val expenseMode = mode == "مصروف يومي"'
+              )
+              main = main[:flag_match.start()] + flags + main[flag_match.end():]
+
+          # Insert the two forms immediately before the existing collection form.
+          screen_start = main.index("private fun OperationsScreen")
+          ui_start = main.index("        when {", screen_start)
+          ui_end = main.index("        item {\n            Button", ui_start)
+          ui = main[ui_start:ui_end]
+
+          ui_pattern = (
+              r'(?m)^([ \t]*)else -> \{\n'
+              r'([ \t]*)item \{ Field\("اسم الزبون", customer, \{ customer = it \}\) \}\n'
+              r'([ \t]*)item \{ Field\("مرجع التحصيل", reference, \{ reference = it \}\) \}'
+          )
+          ui_match = require_one(ui_pattern, ui, "customer collection form")
+          indent = ui_match.group(1)
+          child_indent = ui_match.group(2)
+          child_indent2 = ui_match.group(3)
+
+          ui_replacement = (
+              indent + 'manualDebtMode -> {\n'
+              + child_indent + 'item { Field("اسم الزبون", customer, { customer = it }) }\n'
+              + child_indent + 'item { Field("رقم هاتف الزبون (اختياري)", identifier, { identifier = it }, KeyboardType.Phone) }\n'
+              + child_indent + 'item { Field("سبب الدين أو الفاتورة", reason, { reason = it }) }\n'
+              + child_indent + 'item { Field("مبلغ الدين", amount, { amount = it }, KeyboardType.Number) }\n'
+              + child_indent + 'item { Text("يسجل الدين على الزبون ولا يضاف إلى الصندوق حتى التحصيل.", color = MaterialTheme.colorScheme.secondary) }\n'
+              + indent + '}\n'
+              + indent + 'expenseMode -> {\n'
+              + child_indent + 'item { Field("سبب المصروف", reason, { reason = it }) }\n'
+              + child_indent + 'item { Field("المبلغ المصروف من الصندوق", amount, { amount = it }, KeyboardType.Number) }\n'
+              + child_indent + 'item { Text("يخصم المبلغ من الصندوق ويظهر ضمن مصروفات اليوم.", color = MaterialTheme.colorScheme.secondary) }\n'
+              + indent + '}\n'
+              + indent + 'else -> {\n'
+              + child_indent + 'item { Field("اسم الزبون", customer, { customer = it }) }\n'
+              + child_indent2 + 'item { Field("مرجع التحصيل", reference, { reference = it }) }'
+          )
+
+          ui = ui[:ui_match.start()] + ui_replacement + ui[ui_match.end():]
+          main = main[:ui_start] + ui + main[ui_end:]
+
+          # Add saving logic before the existing customer collection branch.
+          save_pattern = r'(?m)^([ \t]*)else -> ops\.receiveCustomerPayment\(([^\n]*)\)$'
+          save_match = require_one(save_pattern, main, "customer collection save branch")
+          indent = save_match.group(1)
+          old_arguments = save_match.group(2)
+
+          save_replacement = (
+              indent + 'manualDebtMode -> ops.recordManualCustomerDebt(\n'
+              + indent + '    customer,\n'
+              + indent + '    identifier,\n'
+              + indent + '    reason,\n'
+              + indent + '    amount.toLongOrNull() ?: error("أدخل مبلغ الدين بشكل صحيح")\n'
+              + indent + ')\n'
+              + indent + 'expenseMode -> ops.recordDailyExpense(\n'
+              + indent + '    reason,\n'
+              + indent + '    amount.toLongOrNull() ?: error("أدخل مبلغ المصروف بشكل صحيح")\n'
+              + indent + ')\n'
+              + indent + 'else -> ops.receiveCustomerPayment(' + old_arguments
+          )
+
+          main = main[:save_match.start()] + save_replacement + main[save_match.end():]
+
+          # Clear the reason after a successful save.
+          reset_match = require_one(
+              r'(?m)^([ \t]*)if \(result\.isSuccess\) \{ amount = ""; interfaceCredit = ""; price = ""; cash = ""; fayad = ""; khaled = ""; identifier = ""; secondIdentifier = ""; reference = "" \}$',
+              main,
+              "successful save reset"
+          )
+          reset_line = reset_match.group(0)
+          reset_line = reset_line[:-2] + '; reason = "" }'
+          main = main[:reset_match.start()] + reset_line + main[reset_match.end():]
+
+          # Write only after all source anchors have been validated.
           ops_file.write_text(ops, encoding="utf-8")
-
-          # Add the two new operation choices.
-          main = replace_once(
-              main,
-              'private val modes = listOf("فاتورة إنترنت", "تغذية واجهة", "تغذية شام كاش", "مسبق الدفع - بيع رصيد", "مفوتر سيريتل/MTN", "فاتورة كهرباء", "فاتورة مياه", "فاتورة التعليم العالي", "تحويل شام كاش للزبون", "تحصيل دين")',
-              'private val modes = listOf("فاتورة إنترنت", "تغذية واجهة", "تغذية شام كاش", "مسبق الدفع - بيع رصيد", "مفوتر سيريتل/MTN", "فاتورة كهرباء", "فاتورة مياه", "فاتورة التعليم العالي", "تحويل شام كاش للزبون", "تحصيل دين", "إضافة دين يدوي", "مصروف يومي")',
-              "operation choices"
-          )
-
-          main = replace_once(
-              main,
-              '    var secondIdentifier by remember { mutableStateOf("") }\n',
-              '    var secondIdentifier by remember { mutableStateOf("") }\n    var reason by remember { mutableStateOf("") }\n',
-              "reason state"
-          )
-
-          main = replace_once(
-              main,
-              '    val serviceMode = mode in listOf("فاتورة كهرباء", "فاتورة مياه", "فاتورة التعليم العالي")\n',
-              '    val serviceMode = mode in listOf("فاتورة كهرباء", "فاتورة مياه", "فاتورة التعليم العالي")\n    val manualDebtMode = mode == "إضافة دين يدوي"\n    val expenseMode = mode == "مصروف يومي"\n',
-              "operation mode flags"
-          )
-
-          ui_anchor = '''            else -> {
-                  item { Field("اسم الزبون", customer, { customer = it }) }
-                  item { Field("مرجع التحصيل", reference, { reference = it }) }'''
-
-          ui_patch = '''            manualDebtMode -> {
-                  item { Field("اسم الزبون", customer, { customer = it }) }
-                  item { Field("رقم هاتف الزبون (اختياري)", identifier, { identifier = it }, KeyboardType.Phone) }
-                  item { Field("سبب الدين أو الفاتورة", reason, { reason = it }) }
-                  item { Field("مبلغ الدين", amount, { amount = it }, KeyboardType.Number) }
-                  item { Text("يسجل الدين على الزبون دون إضافة أي مبلغ إلى الصندوق.", color = MaterialTheme.colorScheme.secondary) }
-              }
-              expenseMode -> {
-                  item { Field("سبب المصروف", reason, { reason = it }) }
-                  item { Field("المبلغ المصروف من الصندوق", amount, { amount = it }, KeyboardType.Number) }
-                  item { Text("سيُخصم المبلغ من الصندوق ويُضاف إلى مصروفات اليوم.", color = MaterialTheme.colorScheme.secondary) }
-              }
-              else -> {
-                  item { Field("اسم الزبون", customer, { customer = it }) }
-                  item { Field("مرجع التحصيل", reference, { reference = it }) }'''
-
-          main = replace_once(main, ui_anchor, ui_patch, "operation form branches")
-
-          save_anchor = '''                            else -> ops.receiveCustomerPayment(cash.toLongOrNull() ?: 0L, fayad.toLongOrNull() ?: 0L, khaled.toLongOrNull() ?: 0L, customer, reference)'''
-
-          save_patch = '''                            manualDebtMode -> ops.recordManualCustomerDebt(
-                                  customer,
-                                  identifier,
-                                  reason,
-                                  amount.toLongOrNull() ?: error("أدخل مبلغ الدين بشكل صحيح")
-                              )
-                              expenseMode -> ops.recordDailyExpense(
-                                  reason,
-                                  amount.toLongOrNull() ?: error("أدخل مبلغ المصروف بشكل صحيح")
-                              )
-                              else -> ops.receiveCustomerPayment(cash.toLongOrNull() ?: 0L, fayad.toLongOrNull() ?: 0L, khaled.toLongOrNull() ?: 0L, customer, reference)'''
-
-          main = replace_once(main, save_anchor, save_patch, "save operation branches")
-
-          main = replace_once(
-              main,
-              'if (result.isSuccess) { amount = ""; interfaceCredit = ""; price = ""; cash = ""; fayad = ""; khaled = ""; identifier = ""; secondIdentifier = ""; reference = "" }',
-              'if (result.isSuccess) { amount = ""; interfaceCredit = ""; price = ""; cash = ""; fayad = ""; khaled = ""; identifier = ""; secondIdentifier = ""; reference = ""; reason = "" }',
-              "clear form after save"
-          )
-
           main_file.write_text(main, encoding="utf-8")
 
-          print("PATCH OK: manual customer debt and daily expense operations added.")
-          print("PATCH OK: existing database schema and version were not changed.")
+          print("PATCH OK: manual customer debt operation added.")
+          print("PATCH OK: daily cash expense operation added.")
+          print("PATCH OK: existing customer collection operation preserved.")
           PY
 
       - name: Verify patch markers
@@ -207,6 +255,8 @@ jobs:
           grep -q "recordDailyExpense" "$ROOT/accounting/BusinessOperations.kt"
           grep -q "إضافة دين يدوي" "$ROOT/MainActivity.kt"
           grep -q "مصروف يومي" "$ROOT/MainActivity.kt"
+          grep -q "manualDebtMode ->" "$ROOT/MainActivity.kt"
+          grep -q "expenseMode ->" "$ROOT/MainActivity.kt"
           echo "Patch verification passed."
 
       - name: Align Java and Kotlin targets to 17
@@ -241,8 +291,10 @@ jobs:
 
       - name: Verify APK output
         run: |
-          test -s build-source/alarab_work/app/build/outputs/apk/debug/app-debug.apk
-          ls -lh build-source/alarab_work/app/build/outputs/apk/debug/app-debug.apk
+          set -euo pipefail
+          APK="build-source/alarab_work/app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          ls -lh "$APK"
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
