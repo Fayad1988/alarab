@@ -1,4 +1,3 @@
-
 name: Build AlArrab 2.3.2 Debt and Expenses APK
 
 on:
@@ -197,14 +196,16 @@ jobs:
               )
               main = main[:line_start] + new_branches + main[line_start:]
 
-          # Add saving branches before the existing collection call.
+          # Match the complete collection line, including nested function-call parentheses.
+          # The previous [^)\n]* expression stopped at toLongOrNull() and caused the failure.
           save_match = require_one(
-              r'(?m)^([ \t]*)else -> ops\.receiveCustomerPayment\(([^)\n]*)\)$',
+              r'(?m)^([ \t]*)else -> ops\.receiveCustomerPayment\(.*\)$',
               main,
               "customer collection save branch"
           )
           indent = save_match.group(1)
-          old_arguments = save_match.group(2)
+          old_call = save_match.group(0).strip()
+          old_arguments = old_call[len("else -> ops.receiveCustomerPayment("):-1]
 
           save_replacement = (
               indent + 'manualDebtMode -> ops.recordManualCustomerDebt(\n'
@@ -223,7 +224,7 @@ jobs:
           main = main[:save_match.start()] + save_replacement + main[save_match.end():]
 
           # Clear reason after a successful save.
-          if "reference = \"\" }" in main and "reason = \"\"" not in main:
+          if 'reference = "" }' in main and 'reason = ""' not in main:
               main = main.replace(
                   'reference = "" }',
                   'reference = ""; reason = "" }',
