@@ -7,12 +7,10 @@ on:
 permissions:
   contents: read
 
-env:
-  SOURCE_ZIP: AlArrab-source-2.3.1-dashboard.zip
-
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -36,13 +34,25 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Validate and extract source
+      - name: Extract package and validate source
         run: |
           set -euo pipefail
+
+          PACKAGE_ZIP="AlArrab-2.3.1-dashboard-build-package.zip"
+          test -s "$PACKAGE_ZIP"
+          unzip -t "$PACKAGE_ZIP"
+
+          mkdir -p package-files build-source
+          unzip -q "$PACKAGE_ZIP" -d package-files
+
+          SOURCE_ZIP="$(find package-files -type f -name 'AlArrab-source-2.3.1-dashboard.zip' -print -quit)"
+          test -n "$SOURCE_ZIP"
           test -s "$SOURCE_ZIP"
+
+          echo "Source archive found: $SOURCE_ZIP"
           unzip -t "$SOURCE_ZIP"
-          mkdir -p build-source
           unzip -q "$SOURCE_ZIP" -d build-source
+
           test -f build-source/alarab_work/settings.gradle.kts
           test -f build-source/alarab_work/app/build.gradle.kts
 
@@ -70,7 +80,11 @@ jobs:
           EOF
 
       - name: Build debug APK
-        run: gradle --no-daemon --init-script "$GITHUB_WORKSPACE/force-jvm17.init.gradle" -p build-source/alarab_work clean assembleDebug
+        run: |
+          gradle --no-daemon \
+            --init-script "$GITHUB_WORKSPACE/force-jvm17.init.gradle" \
+            -p build-source/alarab_work \
+            clean assembleDebug
 
       - name: Verify APK output
         run: |
