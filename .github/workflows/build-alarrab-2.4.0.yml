@@ -49,7 +49,8 @@ jobs:
 
       - name: Align Java and Kotlin JVM targets to 17
         run: |
-          cat > jvm17.init.gradle <<'EOF'
+          set -euo pipefail
+          cat > "$GITHUB_WORKSPACE/jvm17.init.gradle" <<'EOF'
           allprojects {
             afterEvaluate {
               tasks.withType(org.gradle.api.tasks.compile.JavaCompile).configureEach {
@@ -65,15 +66,22 @@ jobs:
             }
           }
           EOF
+          test -s "$GITHUB_WORKSPACE/jvm17.init.gradle"
 
       - name: Build APK
         run: |
-          gradle --no-daemon --init-script jvm17.init.gradle -p build-source/alarab_work assembleDebug
+          set -euo pipefail
+          gradle --no-daemon \
+            --init-script "$GITHUB_WORKSPACE/jvm17.init.gradle" \
+            -p "$GITHUB_WORKSPACE/build-source/alarab_work" \
+            assembleDebug
 
       - name: Verify APK
         run: |
-          test -s build-source/alarab_work/app/build/outputs/apk/debug/app-debug.apk
-          ls -lh build-source/alarab_work/app/build/outputs/apk/debug/app-debug.apk
+          set -euo pipefail
+          APK="$GITHUB_WORKSPACE/build-source/alarab_work/app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          ls -lh "$APK"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
