@@ -1,3 +1,4 @@
+
 name: Build AlArrab 2.4.0
 
 on:
@@ -46,9 +47,28 @@ jobs:
           test -f build-source/alarab_work/settings.gradle.kts
           test -f build-source/alarab_work/app/build.gradle.kts
 
+      - name: Align Java and Kotlin JVM targets to 17
+        run: |
+          cat > jvm17.init.gradle <<'EOF'
+          allprojects {
+            afterEvaluate {
+              tasks.withType(org.gradle.api.tasks.compile.JavaCompile).configureEach {
+                sourceCompatibility = '17'
+                targetCompatibility = '17'
+                options.release = 17
+              }
+              tasks.configureEach { task ->
+                if (task.class.name.contains('KotlinCompile')) {
+                  task.kotlinOptions.jvmTarget = '17'
+                }
+              }
+            }
+          }
+          EOF
+
       - name: Build APK
         run: |
-          gradle --no-daemon -p build-source/alarab_work assembleDebug
+          gradle --no-daemon --init-script jvm17.init.gradle -p build-source/alarab_work assembleDebug
 
       - name: Verify APK
         run: |
@@ -61,4 +81,3 @@ jobs:
           name: AlArrab-2.4.0-debug-apk
           path: build-source/alarab_work/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-
