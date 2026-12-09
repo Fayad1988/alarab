@@ -1,0 +1,63 @@
+name: Build AlArrab 2.4.0
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK
+        run: |
+          yes | sdkmanager --licenses || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Extract source
+        run: |
+          set -euo pipefail
+          unzip -t AlArrab-2.4.0-build-package.zip
+          mkdir package-files build-source
+          unzip -q AlArrab-2.4.0-build-package.zip -d package-files
+          SOURCE=$(find package-files -name 'AlArrab-source-2.4.0-complete.zip' -print -quit)
+          test -n "$SOURCE"
+          unzip -t "$SOURCE"
+          unzip -q "$SOURCE" -d build-source
+          test -f build-source/alarab_work/settings.gradle.kts
+          test -f build-source/alarab_work/app/build.gradle.kts
+
+      - name: Build APK
+        run: |
+          gradle --no-daemon -p build-source/alarab_work assembleDebug
+
+      - name: Verify APK
+        run: |
+          test -s build-source/alarab_work/app/build/outputs/apk/debug/app-debug.apk
+          ls -lh build-source/alarab_work/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AlArrab-2.4.0-debug-apk
+          path: build-source/alarab_work/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
