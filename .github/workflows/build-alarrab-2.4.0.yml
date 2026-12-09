@@ -47,16 +47,17 @@ jobs:
           test -f build-source/alarab_work/settings.gradle.kts
           test -f build-source/alarab_work/app/build.gradle.kts
 
-      - name: Align Java and Kotlin JVM targets to 17
+      - name: Configure JVM 17 after project evaluation
         run: |
           set -euo pipefail
           cat > "$GITHUB_WORKSPACE/jvm17.init.gradle" <<'EOF'
-          allprojects {
-            afterEvaluate {
+          gradle.projectsEvaluated {
+            allprojects {
               tasks.withType(org.gradle.api.tasks.compile.JavaCompile).configureEach {
                 sourceCompatibility = '17'
                 targetCompatibility = '17'
               }
+
               tasks.configureEach { task ->
                 if (task.class.name.contains('KotlinCompile')) {
                   task.kotlinOptions.jvmTarget = '17'
@@ -66,6 +67,13 @@ jobs:
           }
           EOF
           test -s "$GITHUB_WORKSPACE/jvm17.init.gradle"
+
+      - name: Verify JVM configuration
+        run: |
+          set -euo pipefail
+          grep -q "projectsEvaluated" "$GITHUB_WORKSPACE/jvm17.init.gradle"
+          grep -q "targetCompatibility = '17'" "$GITHUB_WORKSPACE/jvm17.init.gradle"
+          grep -q "jvmTarget = '17'" "$GITHUB_WORKSPACE/jvm17.init.gradle"
 
       - name: Build APK
         run: |
