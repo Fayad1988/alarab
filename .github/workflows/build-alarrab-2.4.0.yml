@@ -48,7 +48,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          PACKAGE="AlArrab-2.4.0-build-package.zip"
+          PACKAGE=".github/workflows/AlArrab-2.4.0-build-package-reviewed.zip"
           INNER="AlArrab-source-2.4.0-complete.zip"
 
           test -s "$PACKAGE"
