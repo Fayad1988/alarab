@@ -7,9 +7,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: alarrab-2.4.0-build
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout
@@ -20,36 +25,57 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
       - name: Install Android SDK
         run: |
+          set -euo pipefail
           yes | sdkmanager --licenses || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+          sdkmanager \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "platform-tools"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Extract source
+      - name: Verify and Extract Source
         run: |
           set -euo pipefail
-          unzip -t AlArrab-2.4.0-build-package.zip
-          mkdir package-files build-source
-          unzip -q AlArrab-2.4.0-build-package.zip -d package-files
-          SOURCE=$(find package-files -name 'AlArrab-source-2.4.0-complete.zip' -print -quit)
+
+          PACKAGE="AlArrab-2.4.0-build-package.zip"
+          INNER="AlArrab-source-2.4.0-complete.zip"
+
+          test -s "$PACKAGE"
+          unzip -t "$PACKAGE"
+
+          mkdir -p package-files build-source
+
+          unzip -q "$PACKAGE" -d package-files
+
+          SOURCE=$(find package-files \
+            -type f \
+            -name "$INNER" \
+            -print -quit)
+
           test -n "$SOURCE"
+          test -s "$SOURCE"
+
           unzip -t "$SOURCE"
           unzip -q "$SOURCE" -d build-source
+
           test -f build-source/alarab_work/settings.gradle.kts
           test -f build-source/alarab_work/app/build.gradle.kts
 
-      - name: Configure JVM 17 after project evaluation
+      - name: Configure JVM 17
         run: |
           set -euo pipefail
+
           cat > "$GITHUB_WORKSPACE/jvm17.init.gradle" <<'EOF'
           gradle.projectsEvaluated {
             allprojects {
@@ -66,28 +92,27 @@ jobs:
             }
           }
           EOF
+
           test -s "$GITHUB_WORKSPACE/jvm17.init.gradle"
 
-      - name: Verify JVM configuration
+      - name: Build AlArrab APK
         run: |
           set -euo pipefail
-          grep -q "projectsEvaluated" "$GITHUB_WORKSPACE/jvm17.init.gradle"
-          grep -q "targetCompatibility = '17'" "$GITHUB_WORKSPACE/jvm17.init.gradle"
-          grep -q "jvmTarget = '17'" "$GITHUB_WORKSPACE/jvm17.init.gradle"
 
-      - name: Build APK
-        run: |
-          set -euo pipefail
           gradle --no-daemon \
             --init-script "$GITHUB_WORKSPACE/jvm17.init.gradle" \
             -p "$GITHUB_WORKSPACE/build-source/alarab_work" \
-            assembleDebug
+            clean assembleDebug
 
       - name: Verify APK
         run: |
           set -euo pipefail
-          APK="$GITHUB_WORKSPACE/build-source/alarab_work/app/build/outputs/apk/debug/app-debug.apk"
+
+          APK="build-source/alarab_work/app/build/outputs/apk/debug/app-debug.apk"
+
           test -s "$APK"
+
+          echo "APK successfully generated"
           ls -lh "$APK"
 
       - name: Upload APK
@@ -96,3 +121,4 @@ jobs:
           name: AlArrab-2.4.0-debug-apk
           path: build-source/alarab_work/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 14
