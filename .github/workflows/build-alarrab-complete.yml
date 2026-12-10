@@ -38,8 +38,30 @@ jobs:
           SOURCE_PACKAGE=".github/workflows/AlArrab-2.4.0-build-package-reviewed.zip"
           test -s "$SOURCE_PACKAGE"
           unzip -t "$SOURCE_PACKAGE"
-          mkdir -p source
-          unzip -q "$SOURCE_PACKAGE" -d source
+          mkdir -p package source
+          unzip -q "$SOURCE_PACKAGE" -d package
+          INNER_ZIP="$(find package -type f -name 'AlArrab-source-2.4.0-complete.zip' -print -quit)"
+          if [ -z "$INNER_ZIP" ]; then
+            echo "لم يتم العثور على ملف المصدر الداخلي AlArrab-source-2.4.0-complete.zip" >&2
+            find package -maxdepth 4 -type f -print >&2
+            exit 1
+          fi
+          echo "استخراج ملف المصدر الداخلي: $INNER_ZIP"
+          unzip -t "$INNER_ZIP"
+          unzip -q "$INNER_ZIP" -d source
+          PROJECT_SETTINGS="$(find source -type f -name settings.gradle.kts -print -quit)"
+          if [ -z "$PROJECT_SETTINGS" ]; then
+            echo "لم يتم العثور على settings.gradle.kts داخل حزمة المصدر" >&2
+            find source -maxdepth 5 -type f | head -80 >&2
+            exit 1
+          fi
+          PROJECT_ROOT="$(dirname "$PROJECT_SETTINGS")"
+          if [ "$PROJECT_ROOT" != "source" ]; then
+            mkdir -p "$RUNNER_TEMP/alarrab-project-root"
+            cp -a "$PROJECT_ROOT"/. "$RUNNER_TEMP/alarrab-project-root"/
+            rm -rf source
+            mv "$RUNNER_TEMP/alarrab-project-root" source
+          fi
           test -f source/settings.gradle.kts
           test -f source/app/src/main/java/com/alarab/accounting/MainActivity.kt
           test -f source/app/src/main/java/com/alarab/accounting/accounting/AccountingEngine.kt
