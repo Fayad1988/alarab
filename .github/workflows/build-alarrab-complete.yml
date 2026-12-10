@@ -1,0 +1,435 @@
+name: Build AlArrab Complete Dashboard and Daily Closing
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Extract the reviewed AlArrab source package
+        run: |
+          set -euo pipefail
+          SOURCE_PACKAGE=".github/workflows/AlArrab-2.4.0-build-package-reviewed.zip"
+          test -s "$SOURCE_PACKAGE"
+          unzip -t "$SOURCE_PACKAGE"
+          mkdir -p source
+          unzip -q "$SOURCE_PACKAGE" -d source
+          test -f source/settings.gradle.kts
+          test -f source/app/src/main/java/com/alarab/accounting/MainActivity.kt
+          test -f source/app/src/main/java/com/alarab/accounting/accounting/AccountingEngine.kt
+          test -f source/app/src/main/java/com/alarab/accounting/accounting/AccountingQueries.kt
+          test -f source/app/src/main/java/com/alarab/accounting/accounting/DailyReconciliation.kt
+          test -f source/app/src/main/java/com/alarab/accounting/data/AlArrabDatabase.kt
+
+      - name: Apply dashboard, recent movements, and daily-close implementation
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/alarrab-feature.patch.raw" <<'PATCH'
+          diff -ruN a/app/src/main/java/com/alarab/accounting/MainActivity.kt b/app/src/main/java/com/alarab/accounting/MainActivity.kt
+          --- a/app/src/main/java/com/alarab/accounting/MainActivity.kt	2026-12-09 09:32:55.000000000 +0000
+          +++ b/app/src/main/java/com/alarab/accounting/MainActivity.kt	2026-12-10 13:18:55.750816983 +0000
+          @@ -94,8 +94,8 @@
+                       },
+                       bottomBar = {
+                           NavigationBar(containerColor = Color(0xFF142238), contentColor = Color(0xFFE2B65C), tonalElevation = 8.dp) {
+          -                    listOf("الرئيسية", "العمليات", "الأرصدة", "مطابقة", "التقارير", "الديون", "النسخ الاحتياطي").forEachIndexed { i, label ->
+          -                        val icon = when (i) { 0 -> Icons.Default.Home; 1 -> Icons.Default.ReceiptLong; 2 -> Icons.Default.AccountBalance; 3 -> Icons.Default.SyncAlt; 4 -> Icons.Default.Assessment; 5 -> Icons.Default.Assessment; else -> Icons.Default.Cloud }
+          +                    listOf("الرئيسية", "العمليات", "الأرصدة", "مطابقة", "التقارير", "الديون", "المصروفات", "النسخ الاحتياطي").forEachIndexed { i, label ->
+          +                        val icon = when (i) { 0 -> Icons.Default.Home; 1 -> Icons.Default.ReceiptLong; 2 -> Icons.Default.AccountBalance; 3 -> Icons.Default.SyncAlt; 4 -> Icons.Default.Assessment; 5 -> Icons.Default.Assessment; 6 -> Icons.Default.ReceiptLong; else -> Icons.Default.Cloud }
+                                   NavigationBarItem(
+                                       selected = selected == label,
+                                       onClick = { selected = label },
+          @@ -131,6 +131,7 @@
+           private fun HomeScreen(database: AlArrabDatabase, modifier: Modifier = Modifier, onNavigate: (String) -> Unit = {}) {
+               var balances by remember { mutableStateOf(emptyList<AccountBalance>()) }
+               var today by remember { mutableStateOf<PeriodSummary?>(null) }
+          +    var recent by remember { mutableStateOf(emptyList<TransactionReportRow>()) }
+               var refresh by remember { mutableIntStateOf(0) }
+               var loading by remember { mutableStateOf(true) }
+               LaunchedEffect(database, refresh) {
+          @@ -145,10 +146,11 @@
+                   val end = calendar.timeInMillis
+                   val result = withContext(Dispatchers.IO) {
+                       val queries = AccountingQueries(database)
+          -            queries.accountBalances() to queries.periodSummary(start, end)
+          +            Triple(queries.accountBalances(), queries.periodSummary(start, end), queries.latestTransactions(8))
+                   }
+                   balances = result.first
+                   today = result.second
+          +        recent = result.third
+                   loading = false
+               }
+               val byId = balances.associateBy { it.accountId }
+          @@ -195,6 +197,11 @@
+                       }
+                   }
+                   item {
+          +            Button(onClick = { onNavigate("مطابقة") }, modifier = Modifier.fillMaxWidth().height(58.dp), shape = RoundedCornerShape(16.dp)) {
+          +                Text("إغلاق اليوم ومراجعة الصندوق والواجهات", fontWeight = FontWeight.ExtraBold)
+          +            }
+          +        }
+          +        item {
+                       Row(verticalAlignment = Alignment.CenterVertically) {
+                           Text("نظرة سريعة على الأرصدة", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                           TextButton(onClick = { onNavigate("الأرصدة") }) { Text("كل الأرصدة") }
+          @@ -250,8 +257,36 @@
+                           DashboardAction("المصروفات", "تسجيل مصروف", Modifier.weight(1f)) { onNavigate("المصروفات") }
+                       }
+                   }
+          +        item { Text("آخر الحركات", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
+          +        if (recent.isEmpty()) item { Text("لا توجد حركات مسجلة بعد.", color = Color(0xFFB9CBE0)) }
+          +        items(recent) { movement ->
+          +            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF19283D)), shape = RoundedCornerShape(13.dp)) {
+          +                Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+          +                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+          +                        Text(movement.customerName.ifBlank { movement.description }, color = Color.White, fontWeight = FontWeight.Bold)
+          +                        val movementLabel = when (movement.type) {
+          +                            "CUSTOMER_COLLECTION" -> "تحصيل دين"
+          +                            "DAILY_EXPENSE" -> "مصروف"
+          +                            "INTERFACE_TOPUP" -> "تغذية واجهة"
+          +                            "OMNITECH_TOPUP" -> "تغذية أومنيتك"
+          +                            "PREPAID_TOPUP" -> "تغذية مسبقة الدفع"
+          +                            "PREPAID_TELECOM_SALE" -> "بيع رصيد اتصالات"
+          +                            "POSTPAID_TELECOM" -> "فاتورة اتصالات آجلة"
+          +                            "GOVERNMENT_BILL" -> "فاتورة حكومية"
+          +                            "OMNITECH_INVOICE" -> "فاتورة أومنيتك"
+          +                            "SHAM_CASH_TRANSFER" -> "تحويل شام كاش"
+          +                            "SHAM_WALLET_TOPUP" -> "تغذية محفظة شام كاش"
+          +                            "INTERFACE_BALANCE_ADJUSTMENT" -> "تسوية رصيد واجهة"
+          +                            else -> movement.description
+          +                        }
+          +                        Text("$movementLabel • ${java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.getDefault()).format(java.util.Date(movement.timestamp))}", color = Color(0xFFB9CBE0), style = MaterialTheme.typography.labelSmall)
+          +                    }
+          +                    Text("${money(movement.amount)} ل.س", color = Color(0xFFE2B65C), fontWeight = FontWeight.Bold)
+          +                }
+          +            }
+          +        }
+                   item {
+          -            Text("جميع العمليات في هذا الإصدار تُسجل بالليرة السورية الجديدة فقط.", color = Color(0xFFB9CBE0), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 4.dp))
+          +            Text("جميع العمليات الجديدة تُسجل بالليرة السورية الجديدة فقط.", color = Color(0xFFB9CBE0), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 4.dp))
+                   }
+               }
+           }
+          @@ -513,16 +548,19 @@
+               var note by remember { mutableStateOf("") }
+               var status by remember { mutableStateOf("") }
+               var latest by remember { mutableStateOf<ReconciliationResult?>(null) }
+          +    var closedDays by remember { mutableStateOf(emptyList<Pair<String, Long>>()) }
+               var refresh by remember { mutableIntStateOf(0) }
+               val dateKey = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+               LaunchedEffect(database, refresh) {
+                   val data = withContext(Dispatchers.IO) {
+                       val all = AccountingQueries(database).accountBalances()
+          -            val saved = DailyReconciliation(database).latest()
+          -            Pair(all.filter { it.accountId == "CASH_SYP" || it.accountId == "SHAM_FAYAD" || it.accountId == "SHAM_KHALED" || isProviderInterfaceAccount(it.accountId) }, saved)
+          +            val service = DailyReconciliation(database)
+          +            val saved = service.latest()
+          +            Triple(all.filter { it.accountId == "CASH_SYP" || it.accountId == "SHAM_FAYAD" || it.accountId == "SHAM_KHALED" || it.accountId == "INTERFACE_16" || isProviderInterfaceAccount(it.accountId) }, saved, service.closedDays())
+                   }
+                   accounts = data.first
+                   latest = data.second
+          +        closedDays = data.third
+                   actuals = emptyMap()
+               }
+               val allEntered = accounts.isNotEmpty() && accounts.all { actuals[it.accountId]?.toLongOrNull()?.let { v -> v >= 0 } == true }
+          @@ -573,20 +611,40 @@
+                       }, modifier = Modifier.fillMaxWidth().height(54.dp)) { Text("حفظ قيد التسوية") } }
+                   }
+                   item { OutlinedTextField(value = note, onValueChange = { note = it }, modifier = Modifier.fillMaxWidth(), label = { Text("ملاحظات المطابقة (اختياري)") }, minLines = 2) }
+          +        if (allEntered) {
+          +            val preview = accounts.map { account ->
+          +                val actual = actuals[account.accountId]?.toLongOrNull() ?: 0L
+          +                account to (actual - account.balance)
+          +            }
+          +            item {
+          +                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF243A55))) {
+          +                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          +                        Text("مراجعة الفروقات قبل الإغلاق", fontWeight = FontWeight.ExtraBold)
+          +                        preview.forEach { (account, diff) ->
+          +                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+          +                                Text(account.accountName, style = MaterialTheme.typography.bodySmall)
+          +                                Text(if (diff > 0) "زيادة ${diff} ل.س" else if (diff < 0) "عجز ${-diff} ل.س" else "مطابق", color = if (diff == 0L) Color(0xFF8BD5A6) else Color(0xFFFFC078), fontWeight = FontWeight.Bold)
+          +                            }
+          +                        }
+          +                    }
+          +                }
+          +            }
+          +        }
+                   item {
+                       Button(
+                           onClick = {
+          -                    status = "جارٍ حفظ المطابقة..."
+          +                    status = "جارٍ إغلاق اليومية وحفظ الأرصدة..."
+                               val values = accounts.associate { it.accountId to (actuals[it.accountId]?.toLongOrNull() ?: 0L) }
+                               scope.launch {
+          -                        val result = withContext(Dispatchers.IO) { runCatching { DailyReconciliation(database).save(dateKey, values, note.trim()) } }
+          +                        val result = withContext(Dispatchers.IO) { runCatching { DailyReconciliation(database).closeDay(dateKey, values, note.trim()) } }
+                                   if (result.isSuccess) {
+                                       latest = result.getOrNull()
+          -                            status = "تم حفظ المطابقة كسجل تدقيقي. لم يتم تعديل أي رصيد أو قيد تلقائياً."
+          +                            status = "تم إغلاق يوم $dateKey وحفظ أرصدة الصندوق والواجهات وسجل الفروقات."
+          +                            closedDays = closedDays + (dateKey to System.currentTimeMillis())
+                                   } else status = "تعذر الحفظ: ${result.exceptionOrNull()?.message}"
+                               }
+          -                }, enabled = allEntered, modifier = Modifier.fillMaxWidth().height(56.dp), shape = RoundedCornerShape(14.dp)
+          -            ) { Text("حفظ المطابقة اليومية", fontWeight = FontWeight.Bold) }
+          +                }, enabled = allEntered && closedDays.none { it.first == dateKey }, modifier = Modifier.fillMaxWidth().height(56.dp), shape = RoundedCornerShape(14.dp)
+          +            ) { Text("تأكيد إغلاق اليوم", fontWeight = FontWeight.Bold) }
+                   }
+                   if (!allEntered) item { Text("أدخل جميع الأرصدة الفعلية حتى تتم المطابقة الكاملة.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                   if (status.isNotBlank()) item { Text(status, color = if (status.startsWith("تم")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
+          @@ -597,7 +655,17 @@
+                           ListItem(headlineContent = { Text(line.accountName) }, supportingContent = { Text("دفتري: ${line.expected} • فعلي: ${line.actual} • الفرق: ${line.difference} ل.س") }, colors = ListItemDefaults.colors(containerColor = Color(0xFF3A2C22)))
+                       }
+                   }
+          -        item { Text("المطابقة تحفظ الفروقات كسجل فقط. لا تُعدّل الأرصدة تلقائياً؛ يجب مراجعة السبب قبل إجراء أي تسوية محاسبية.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+          +        item { Divider(); Text("سجل الأيام المغلقة", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
+          +        if (closedDays.isEmpty()) item { Text("لا توجد أيام مغلقة حتى الآن.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+          +        items(closedDays) { (day, closedAt) ->
+          +            ListItem(
+          +                headlineContent = { Text(day, fontWeight = FontWeight.Bold) },
+          +                supportingContent = { Text("وقت الإغلاق: ${java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", java.util.Locale.getDefault()).format(java.util.Date(closedAt))}") },
+          +                leadingContent = { Icon(Icons.Default.SyncAlt, contentDescription = null) },
+          +                colors = ListItemDefaults.colors(containerColor = Color(0xFF19283D))
+          +            )
+          +        }
+          +        item { Text("بعد الإغلاق تُرفض الحركات الجديدة المؤرخة في ذلك اليوم. أي تصحيح يتم في يوم مفتوح بقيد موثق.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+               }
+           }
+           
+          diff -ruN a/app/src/main/java/com/alarab/accounting/accounting/AccountingEngine.kt b/app/src/main/java/com/alarab/accounting/accounting/AccountingEngine.kt
+          --- a/app/src/main/java/com/alarab/accounting/accounting/AccountingEngine.kt	2026-12-09 09:24:02.000000000 +0000
+          +++ b/app/src/main/java/com/alarab/accounting/accounting/AccountingEngine.kt	2026-12-10 13:15:05.695375193 +0000
+          @@ -39,6 +39,7 @@
+                   val db = helper.writableDatabase
+                   db.beginTransaction()
+                   try {
+          +            ensureBusinessDayOpen(db, input.createdAt)
+                       if (existsExternalKey(db, input.externalKey)) return PostingResult.Duplicate
+                       validateAccountCurrencies(db, input)
+                       validateProviderBalances(db, input)
+          @@ -66,6 +67,7 @@
+                   val db = helper.writableDatabase
+                   db.beginTransaction()
+                   try {
+          +            ensureBusinessDayOpen(db, input.createdAt)
+                       if (existsExternalKey(db, input.externalKey)) return PostingResult.Duplicate
+                       db.rawQuery(
+                           "SELECT COALESCE(SUM(j.debit - j.credit),0) " +
+          @@ -101,6 +103,7 @@
+                   val db = helper.writableDatabase
+                   db.beginTransaction()
+                   try {
+          +            ensureBusinessDayOpen(db, now)
+                       var currency: CurrencyCode? = null
+                       var type = ""
+                       var customer: String? = null
+          @@ -165,6 +168,13 @@
+                   }
+               }
+           
+          +    private fun ensureBusinessDayOpen(db: SQLiteDatabase, timestamp: Long) {
+          +        val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(timestamp))
+          +        db.rawQuery("SELECT 1 FROM daily_closures WHERE date_key=? LIMIT 1", arrayOf(day)).use {
+          +            check(!it.moveToFirst()) { "اليوم $day مغلق. لا يمكن تسجيل حركة بتاريخ يوم مغلق." }
+          +        }
+          +    }
+          +
+               private fun readDocumentNumber(db: SQLiteDatabase, id: String): String = db.rawQuery(
+                   "SELECT document_number FROM transactions WHERE id=?", arrayOf(id)
+               ).use { c -> check(c.moveToFirst()); c.getString(0) }
+          diff -ruN a/app/src/main/java/com/alarab/accounting/accounting/AccountingQueries.kt b/app/src/main/java/com/alarab/accounting/accounting/AccountingQueries.kt
+          --- a/app/src/main/java/com/alarab/accounting/accounting/AccountingQueries.kt	2026-12-10 08:34:58.000000000 +0000
+          +++ b/app/src/main/java/com/alarab/accounting/accounting/AccountingQueries.kt	2026-12-10 13:15:05.694571312 +0000
+          @@ -191,6 +191,28 @@
+                   }
+                   return result
+               }
+          +    /** Latest posted movements for the home dashboard, newest first. */
+          +    fun latestTransactions(limit: Int = 8): List<TransactionReportRow> {
+          +        require(limit in 1..100)
+          +        val result = mutableListOf<TransactionReportRow>()
+          +        db.rawQuery(
+          +            """SELECT t.created_at, t.transaction_type, t.description,
+          +                      COALESCE(t.customer_name,''), t.currency,
+          +                      COALESCE(MAX(j.debit),0), t.status
+          +               FROM transactions t LEFT JOIN journal_entries j ON j.transaction_id=t.id
+          +               WHERE t.status='POSTED' AND t.currency='SYP_NEW'
+          +               GROUP BY t.id,t.created_at,t.transaction_type,t.description,t.customer_name,t.currency,t.status
+          +               ORDER BY t.created_at DESC,t.id DESC LIMIT ?""".trimIndent(),
+          +            arrayOf(limit.toString())
+          +        ).use { c ->
+          +            while (c.moveToNext()) result += TransactionReportRow(
+          +                c.getLong(0), c.getString(1), c.getString(2), c.getString(3),
+          +                CurrencyCode.valueOf(c.getString(4)), c.getLong(5), c.getString(6)
+          +            )
+          +        }
+          +        return result
+          +    }
+          +
+               fun transactionReportBetween(startInclusive: Long, endExclusive: Long): List<TransactionReportRow> {
+                   require(startInclusive < endExclusive)
+                   val result = mutableListOf<TransactionReportRow>()
+          diff -ruN a/app/src/main/java/com/alarab/accounting/accounting/DailyReconciliation.kt b/app/src/main/java/com/alarab/accounting/accounting/DailyReconciliation.kt
+          --- a/app/src/main/java/com/alarab/accounting/accounting/DailyReconciliation.kt	2026-12-06 12:58:46.000000000 +0000
+          +++ b/app/src/main/java/com/alarab/accounting/accounting/DailyReconciliation.kt	2026-12-10 13:15:05.695020349 +0000
+          @@ -60,6 +60,39 @@
+               }
+           
+           
+          +    /** Close a business day only after a complete cash/interface/wallet count has been entered. */
+          +    fun closeDay(dateKey: String, actualBalances: Map<String, Long>, note: String = ""): ReconciliationResult {
+          +        require(!isClosed(dateKey)) { "هذا اليوم مغلق مسبقاً" }
+          +        val result = save(dateKey, actualBalances, note)
+          +        val db = helper.writableDatabase
+          +        val values = ContentValues().apply {
+          +            put("date_key", dateKey)
+          +            put("session_id", result.sessionId)
+          +            put("created_at", System.currentTimeMillis())
+          +            put("note", note)
+          +        }
+          +        try {
+          +            db.insertOrThrow("daily_closures", null, values)
+          +        } catch (e: android.database.sqlite.SQLiteConstraintException) {
+          +            throw IllegalStateException("تم إغلاق هذا اليوم مسبقاً؛ لم يُنشأ إغلاق ثانٍ", e)
+          +        }
+          +        return result
+          +    }
+          +
+          +    fun isClosed(dateKey: String): Boolean = helper.readableDatabase.rawQuery(
+          +        "SELECT 1 FROM daily_closures WHERE date_key=? LIMIT 1", arrayOf(dateKey)
+          +    ).use { it.moveToFirst() }
+          +
+          +    fun closedDays(limit: Int = 30): List<Pair<String, Long>> {
+          +        require(limit in 1..365)
+          +        val result = mutableListOf<Pair<String, Long>>()
+          +        helper.readableDatabase.rawQuery(
+          +            "SELECT date_key,created_at FROM daily_closures ORDER BY date_key DESC LIMIT ?",
+          +            arrayOf(limit.toString())
+          +        ).use { c -> while (c.moveToNext()) result += c.getString(0) to c.getLong(1) }
+          +        return result
+          +    }
+          +
+               /** Post a reviewed interface balance correction as a balanced, auditable journal entry. */
+               fun adjustInterfaceBalance(accountId: String, actualBalance: Long, reason: String, reference: String): PostingResult {
+                   require(isProviderInterfaceAccount(accountId)) { "يمكن تسوية حسابات الواجهات الفعلية فقط من هذه الصفحة" }
+          diff -ruN a/app/src/main/java/com/alarab/accounting/data/AlArrabDatabase.kt b/app/src/main/java/com/alarab/accounting/data/AlArrabDatabase.kt
+          --- a/app/src/main/java/com/alarab/accounting/data/AlArrabDatabase.kt	2026-12-09 09:24:02.000000000 +0000
+          +++ b/app/src/main/java/com/alarab/accounting/data/AlArrabDatabase.kt	2026-12-10 13:15:05.694840778 +0000
+          @@ -105,6 +105,14 @@
+                   )""".trimIndent())
+                   db.execSQL("CREATE INDEX IF NOT EXISTS idx_reconciliation_date ON reconciliation_sessions(created_at)")
+                   db.execSQL("CREATE INDEX IF NOT EXISTS idx_reconciliation_lines_session ON reconciliation_lines(session_id)")
+          +        db.execSQL("""CREATE TABLE IF NOT EXISTS daily_closures (
+          +            date_key TEXT PRIMARY KEY NOT NULL,
+          +            session_id TEXT NOT NULL UNIQUE,
+          +            created_at INTEGER NOT NULL,
+          +            note TEXT NOT NULL DEFAULT '',
+          +            FOREIGN KEY(session_id) REFERENCES reconciliation_sessions(id)
+          +        )""".trimIndent())
+          +        db.execSQL("CREATE INDEX IF NOT EXISTS idx_daily_closures_created ON daily_closures(created_at DESC)")
+               }
+           
+               private fun accountSeeds(): List<AccountSeed> {
+          PATCH
+          cp "$RUNNER_TEMP/alarrab-feature.patch.raw" "$RUNNER_TEMP/alarrab-feature.patch"
+          patch --dry-run -p1 -d source < "$RUNNER_TEMP/alarrab-feature.patch"
+          patch -p1 -d source < "$RUNNER_TEMP/alarrab-feature.patch"
+
+      - name: Verify the requested features are in the compiled source
+        run: |
+          set -euo pipefail
+          ROOT="source/app/src/main/java/com/alarab/accounting"
+          grep -q 'latestTransactions' "$ROOT/accounting/AccountingQueries.kt"
+          grep -q 'إغلاق اليوم ومراجعة الصندوق والواجهات' "$ROOT/MainActivity.kt"
+          grep -q 'آخر الحركات' "$ROOT/MainActivity.kt"
+          grep -q 'مراجعة الفروقات قبل الإغلاق' "$ROOT/MainActivity.kt"
+          grep -q 'سجل الأيام المغلقة' "$ROOT/MainActivity.kt"
+          grep -q 'fun closeDay' "$ROOT/accounting/DailyReconciliation.kt"
+          grep -q 'ensureBusinessDayOpen' "$ROOT/accounting/AccountingEngine.kt"
+          grep -q 'daily_closures' "$ROOT/data/AlArrabDatabase.kt"
+          grep -q '"المصروفات"' "$ROOT/MainActivity.kt"
+          echo "All requested dashboard and closing source checks passed."
+
+      - name: Align Java and Kotlin targets to 17
+        run: |
+          cat > "$RUNNER_TEMP/force-jvm17.init.gradle" <<'GRADLE'
+          allprojects {
+              afterEvaluate { project ->
+                  def androidExt = project.extensions.findByName("android")
+                  if (androidExt != null) {
+                      androidExt.compileOptions.sourceCompatibility = JavaVersion.VERSION_17
+                      androidExt.compileOptions.targetCompatibility = JavaVersion.VERSION_17
+                  }
+                  project.tasks.withType(org.gradle.api.tasks.compile.JavaCompile).configureEach {
+                      sourceCompatibility = "17"
+                      targetCompatibility = "17"
+                  }
+                  project.tasks.configureEach { task ->
+                      if (task.hasProperty("kotlinOptions")) task.kotlinOptions.jvmTarget = "17"
+                  }
+              }
+          }
+          GRADLE
+
+      - name: Build debug APK
+        run: |
+          set -euo pipefail
+          gradle --no-daemon --init-script "$RUNNER_TEMP/force-jvm17.init.gradle" -p source clean assembleDebug
+
+      - name: Verify APK and produce modified source archive
+        run: |
+          set -euo pipefail
+          APK="source/app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          mkdir -p deliverables
+          cp "$APK" deliverables/AlArrab-dashboard-daily-close-debug.apk
+          cp "$RUNNER_TEMP/alarrab-feature.patch" deliverables/AlArrab-dashboard-daily-close.patch
+          cd source
+          zip -qr ../deliverables/AlArrab-dashboard-daily-close-source.zip . -x '*/build/*' '*/.gradle/*'
+          cd ..
+          ls -lh deliverables/*
+
+      - name: Upload AlArrab APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AlArrab-dashboard-daily-close-debug-apk
+          path: deliverables/AlArrab-dashboard-daily-close-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload modified source and patch
+        uses: actions/upload-artifact@v4
+        with:
+          name: AlArrab-dashboard-daily-close-source
+          path: |
+            deliverables/AlArrab-dashboard-daily-close-source.zip
+            deliverables/AlArrab-dashboard-daily-close.patch
+          if-no-files-found: error
+          retention-days: 14
