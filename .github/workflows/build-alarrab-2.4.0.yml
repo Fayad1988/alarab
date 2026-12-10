@@ -44,32 +44,58 @@ jobs:
           gradle-version: '8.9'
 
       - name: Verify and Extract Source
+        shell: bash
         run: |
           set -euo pipefail
 
           PACKAGE=".github/workflows/AlArrab-2.4.0-build-package-reviewed.zip"
-          INNER="AlArrab-source-2.4.0-complete.zip"
 
           test -s "$PACKAGE"
-          unzip -t "$PACKAGE"
+          unzip -tq "$PACKAGE"
 
           mkdir -p package-files build-source
 
-          unzip -q "$PACKAGE" -d package-files
+          unzip -oq "$PACKAGE" -d package-files
 
-          SOURCE=$(find package-files \
-            -type f \
-            -name "$INNER" \
-            -print -quit)
+          PROJECT_DIR=""
 
-          test -n "$SOURCE"
-          test -s "$SOURCE"
+          while IFS= read -r -d '' SOURCE; do
+            echo "Checking source archive: $SOURCE"
 
-          unzip -t "$SOURCE"
-          unzip -q "$SOURCE" -d build-source
+            unzip -tq "$SOURCE"
 
-          test -f build-source/alarab_work/settings.gradle.kts
-          test -f build-source/alarab_work/app/build.gradle.kts
+            DEST="build-source/candidate-$(date +%s%N)"
+            mkdir -p "$DEST"
+
+            if ! unzip -oq "$SOURCE" -d "$DEST"; then
+              echo "Could not extract: $SOURCE"
+              continue
+            fi
+
+            while IFS= read -r -d '' SETTINGS; do
+              ROOT="$(dirname "$SETTINGS")"
+
+              if [ -f "$ROOT/app/build.gradle.kts" ]; then
+                PROJECT_DIR="$ROOT"
+                break 2
+              fi
+            done < <(find "$DEST" -type f -name "settings.gradle.kts" -print0)
+
+          done < <(find package-files -type f -iname "*.zip" -print0)
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: Could not locate a valid Android Gradle project."
+            echo "Extracted files:"
+            find build-source -maxdepth 5 -type f | head -200
+            exit 1
+          fi
+
+          echo "Found Android project: $PROJECT_DIR"
+
+          test -f "$PROJECT_DIR/settings.gradle.kts"
+          test -f "$PROJECT_DIR/app/build.gradle.kts"
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
       - name: Configure JVM 17
         run: |
@@ -100,24 +126,35 @@ jobs:
 
           gradle --no-daemon \
             --init-script "$GITHUB_WORKSPACE/jvm17.init.gradle" \
-            -p "$GITHUB_WORKSPACE/build-source/alarab_work" \
+            -p "$PROJECT_DIR" \
             clean assembleDebug
 
       - name: Verify APK
         run: |
           set -euo pipefail
 
-          APK="build-source/alarab_work/app/build/outputs/apk/debug/app-debug.apk"
+          APK=""
 
-          test -s "$APK"
+          while IFS= read -r FILE; do
+            APK="$FILE"
+            break
+          done < <(find "$PROJECT_DIR/app/build/outputs/apk/debug" \
+            -type f -name "*.apk" 2>/dev/null)
 
-          echo "APK successfully generated"
-          ls -lh "$APK"
+          if [ -z "$APK" ]; then
+            echo "ERROR: APK was not generated."
+            exit 1
+          fi
+
+          mkdir -p "$GITHUB_WORKSPACE/output"
+          cp "$APK" "$GITHUB_WORKSPACE/output/AlArrab-debug.apk"
+
+          ls -lh "$GITHUB_WORKSPACE/output/AlArrab-debug.apk"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: AlArrab-2.4.0-debug-apk
-          path: build-source/alarab_work/app/build/outputs/apk/debug/app-debug.apk
+          path: output/AlArrab-debug.apk
           if-no-files-found: error
           retention-days: 14
