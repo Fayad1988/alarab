@@ -1,0 +1,2448 @@
+AL ARRAB 2.4.0 SOURCE AUDIT
+Project: extracted/source-1796902855623835119
+========================================
+
+========================================
+FILE: app/build.gradle.kts
+========================================
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+android {
+    namespace = "com.alarab.accounting"
+    compileSdk = 35
+    defaultConfig {
+        applicationId = "com.alarab.accounting"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 8
+        versionName = "2.4.0"
+    }
+    buildFeatures { compose = true }
+}
+dependencies {
+    implementation(platform("androidx.compose:compose-bom:2024.12.01"))
+    implementation("androidx.activity:activity-compose:1.10.0")
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+    debugImplementation("androidx.compose.ui:ui-tooling")
+}
+
+
+========================================
+FILE: app/src/main/AndroidManifest.xml
+========================================
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:allowBackup="false" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:label="العرّاب المحاسبي"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:supportsRtl="true">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+
+
+========================================
+FILE: app/src/main/java/com/alarab/accounting/MainActivity.kt
+========================================
+package com.alarab.accounting
+
+import android.os.Bundle
+import android.app.Activity
+import android.content.Context
+import android.net.Uri
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.pdf.PdfDocument
+import android.database.sqlite.SQLiteDatabase
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextDirectionHeuristics
+import android.text.TextPaint
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.SyncAlt
+import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.alarab.accounting.accounting.*
+import com.alarab.accounting.data.AlArrabDatabase
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Calendar
+
+private val internetCompanies = BusinessRules.allInternetCompanies
+private val internetTariffs = BusinessRules.internetTariffs
+private val telecomCompanies = listOf("سيريتل", "MTN")
+private fun interfaceId(company: String): String {
+    val index = when (company) {
+        "أومنيتك" -> 16; "سيريتل" -> 17; "MTN" -> 18; "سوا" -> 19
+        "سما" -> 20; "ويف" -> 21; "برونت" -> 22
+        else -> BusinessRules.internetCompanies.indexOf(company)
+    }
+    require(index >= 0) { "الشركة غير معرفة في الحسابات" }
+    return "INTERFACE_$index"
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { AlArrabApp(AlArrabDatabase(applicationContext)) }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AlArrabApp(database: AlArrabDatabase) {
+    val activity = LocalContext.current as? Activity
+    var selected by remember { mutableStateOf("الرئيسية") }
+    val navy = Color(0xFF101B2D)
+    val blue = Color(0xFF2478D4)
+    MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF72B7FF), secondary = Color(0xFFE2B65C), background = navy, surface = Color(0xFF19283D))) {
+        Scaffold(
+            containerColor = navy,
+            topBar = {
+                CenterAlignedTopAppBar(
+                    title = {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text("العرّاب", fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.titleLarge)
+                            Text("نظام الإدارة والمحاسبة", color = Color(0xFFE2B65C), style = MaterialTheme.typography.labelSmall)
+                        }
+                    },
+                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = navy, titleContentColor = Color.White)
+                )
+            },
+            bottomBar = {
+                NavigationBar(containerColor = Color(0xFF142238), contentColor = Color(0xFFE2B65C), tonalElevation = 8.dp) {
+                    listOf("الرئيسية", "العمليات", "الأرصدة", "مطابقة", "التقارير", "الديون", "النسخ الاحتياطي").forEachIndexed { i, label ->
+                        val icon = when (i) { 0 -> Icons.Default.Home; 1 -> Icons.Default.ReceiptLong; 2 -> Icons.Default.AccountBalance; 3 -> Icons.Default.SyncAlt; 4 -> Icons.Default.Assessment; 5 -> Icons.Default.Assessment; else -> Icons.Default.Cloud }
+                        NavigationBarItem(
+                            selected = selected == label,
+                            onClick = { selected = label },
+                            icon = { Icon(icon, contentDescription = label) },
+                            label = { Text(label, fontWeight = if (selected == label) FontWeight.Bold else FontWeight.Medium) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = Color(0xFF101B2D),
+                                selectedTextColor = Color(0xFFE2B65C),
+                                indicatorColor = Color(0xFFE2B65C),
+                                unselectedIconColor = Color(0xFFB7C5D8),
+                                unselectedTextColor = Color(0xFFB7C5D8)
+                            )
+                        )
+                    }
+                }
+            }
+        ) { padding ->
+            when (selected) {
+                "الرئيسية" -> HomeScreen(database, Modifier.padding(padding)) { selected = it }
+                "العمليات" -> OperationsScreen(database, Modifier.padding(padding))
+                "الأرصدة" -> BalancesScreen(database, Modifier.padding(padding))
+                "مطابقة" -> ReconciliationScreen(database, Modifier.padding(padding))
+                "التقارير" -> ReportsScreen(database, Modifier.padding(padding))
+                "الديون" -> DebtReportsScreen(database, Modifier.padding(padding))
+                "المصروفات" -> ExpenseEntryScreen(database, Modifier.padding(padding))
+                else -> BackupRestoreScreen(database, Modifier.padding(padding)) { activity?.recreate() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeScreen(database: AlArrabDatabase, modifier: Modifier = Modifier, onNavigate: (String) -> Unit = {}) {
+    var balances by remember { mutableStateOf(emptyList<AccountBalance>()) }
+    var today by remember { mutableStateOf<PeriodSummary?>(null) }
+    var refresh by remember { mutableIntStateOf(0) }
+    var loading by remember { mutableStateOf(true) }
+    LaunchedEffect(database, refresh) {
+        loading = true
+        val calendar = Calendar.getInstance()
+        calendar.set(Calendar.HOUR_OF_DAY, 0)
+        calendar.set(Calendar.MINUTE, 0)
+        calendar.set(Calendar.SECOND, 0)
+        calendar.set(Calendar.MILLISECOND, 0)
+        val start = calendar.timeInMillis
+        calendar.add(Calendar.DAY_OF_YEAR, 1)
+        val end = calendar.timeInMillis
+        val result = withContext(Dispatchers.IO) {
+            val queries = AccountingQueries(database)
+            queries.accountBalances() to queries.periodSummary(start, end)
+        }
+        balances = result.first
+        today = result.second
+        loading = false
+    }
+    val byId = balances.associateBy { it.accountId }
+    fun balance(id: String): Long = byId[id]?.balance ?: 0L
+    fun money(value: Long): String = java.text.NumberFormat.getIntegerInstance(java.util.Locale.US).format(value)
+    val interfaceSyp = balances.filter { isProviderInterfaceAccount(it.accountId) && it.currency == CurrencyCode.SYP_NEW }.sumOf { it.balance }
+    val profitSyp = (today?.revenueSyp ?: 0L) - (today?.expensesSyp ?: 0L)
+    val dateLabel = java.text.SimpleDateFormat("EEEE، d MMMM yyyy", java.util.Locale("ar")).format(java.util.Date())
+
+    LazyColumn(modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        item {
+            ElevatedCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.elevatedCardColors(containerColor = Color(0xFF1D3554))
+            ) {
+                Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("مرحباً بك في العرّاب", color = Color.White, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.ExtraBold)
+                            Text(dateLabel, color = Color(0xFFD4E5F8), style = MaterialTheme.typography.bodySmall)
+                        }
+                        Surface(shape = RoundedCornerShape(14.dp), color = Color(0xFF29496E)) {
+                            Text("AR", color = Color(0xFFE2B65C), modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp), fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Text("ملخص نشاط المحل اليوم", color = Color(0xFFD4E5F8), style = MaterialTheme.typography.labelLarge)
+                    Text(if (loading) "جارٍ تحديث البيانات…" else "الأرقام مرتبطة بالحركات المحاسبية المسجلة", color = Color(0xFFB9CBE0), style = MaterialTheme.typography.bodySmall)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("صافي نتيجة اليوم • الليرة السورية", color = Color(0xFFE2B65C), style = MaterialTheme.typography.labelMedium)
+                            Text(if (loading) "—" else "${money(profitSyp)} ل.س", color = Color.White, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold)
+                        }
+                        TextButton(onClick = { refresh++ }) {
+                            Text("تحديث", color = Color.White)
+                        }
+                    }
+                    HorizontalDivider(color = Color(0xFF49617E))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("عدد العمليات", color = Color(0xFFD4E5F8), style = MaterialTheme.typography.labelSmall)
+                        Text(if (loading) "—" else (today?.transactionCount ?: 0).toString(), color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("نظرة سريعة على الأرصدة", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                TextButton(onClick = { onNavigate("الأرصدة") }) { Text("كل الأرصدة") }
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                DashboardMetric("الصندوق النقدي", "${money(balance("CASH_SYP"))} ل.س", "النقد المتوفر", Modifier.weight(1f), Color(0xFF235B54))
+                DashboardMetric("أرصدة الواجهات والخدمات", "${money(interfaceSyp)} ل.س", "إجمالي أرصدة الواجهات", Modifier.weight(1f), Color(0xFF254B70))
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                DashboardMetric("شام كاش فياض", "${money(balance("SHAM_FAYAD"))} ل.س", "المحفظة الأولى", Modifier.weight(1f), Color(0xFF51416F))
+                DashboardMetric("شام كاش خالد", "${money(balance("SHAM_KHALED"))} ل.س", "المحفظة الثانية", Modifier.weight(1f), Color(0xFF51416F))
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                DashboardMetric("ذمم الزبائن", "${money(balance("RECEIVABLES"))} ل.س", "مبالغ مستحقة لك", Modifier.weight(1f), Color(0xFF69502B))
+                DashboardMetric("ذمم الشركات", "${money(balance("PAYABLES"))} ل.س", "مبالغ مستحقة عليك", Modifier.weight(1f), Color(0xFF694044))
+            }
+        }
+        item {
+            ElevatedCard(shape = RoundedCornerShape(18.dp), colors = CardDefaults.elevatedCardColors(containerColor = Color(0xFF19283D)), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("ملخص الإيرادات والمصروفات", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("إيرادات وعمولات اليوم", color = Color(0xFFB9CBE0))
+                        Text("${money(today?.revenueSyp ?: 0L)} ل.س", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("مصروفات اليوم", color = Color(0xFFB9CBE0))
+                        Text("${money(today?.expensesSyp ?: 0L)} ل.س", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+        item {
+            Text("الوصول السريع", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                DashboardAction("عملية جديدة", "تسجيل حركة", Modifier.weight(1f)) { onNavigate("العمليات") }
+                DashboardAction("الأرصدة", "الصندوق والواجهات", Modifier.weight(1f)) { onNavigate("الأرصدة") }
+                DashboardAction("التقارير", "أرباح وحركات", Modifier.weight(1f)) { onNavigate("التقارير") }
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                DashboardAction("مطابقة الحسابات", "مراجعة الأرصدة", Modifier.weight(1f)) { onNavigate("مطابقة") }
+                DashboardAction("نسخ احتياطي", "حماية بياناتك", Modifier.weight(1f)) { onNavigate("النسخ الاحتياطي") }
+                DashboardAction("المصروفات", "تسجيل مصروف", Modifier.weight(1f)) { onNavigate("المصروفات") }
+            }
+        }
+        item {
+            Text("جميع العمليات في هذا الإصدار تُسجل بالليرة السورية الجديدة فقط.", color = Color(0xFFB9CBE0), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 4.dp))
+        }
+    }
+}
+
+@Composable
+private fun DashboardMetric(title: String, value: String, caption: String, modifier: Modifier = Modifier, accent: Color = Color(0xFF254B70)) {
+    ElevatedCard(modifier, shape = RoundedCornerShape(18.dp), colors = CardDefaults.elevatedCardColors(containerColor = Color(0xFF19283D))) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Surface(color = accent, shape = RoundedCornerShape(6.dp)) { Spacer(Modifier.width(28.dp).height(4.dp)) }
+            Text(title, style = MaterialTheme.typography.labelMedium, color = Color(0xFFE2B65C), fontWeight = FontWeight.SemiBold)
+            Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White)
+            Text(caption, style = MaterialTheme.typography.labelSmall, color = Color(0xFFB9CBE0))
+        }
+    }
+}
+
+@Composable
+private fun DashboardAction(title: String, subtitle: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    ElevatedCard(onClick = onClick, modifier = modifier, shape = RoundedCornerShape(16.dp), colors = CardDefaults.elevatedCardColors(containerColor = Color(0xFF203958))) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(title, color = Color(0xFFE2B65C), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+            Text(subtitle, color = Color(0xFFD4E5F8), style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+@Composable
+private fun SummaryTile(title: String, value: String, modifier: Modifier = Modifier) {
+    ElevatedCard(modifier, shape = RoundedCornerShape(16.dp), colors = CardDefaults.elevatedCardColors(containerColor = Color(0xFF19283D))) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Text(title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
+            Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White)
+        }
+    }
+}
+
+@Composable
+private fun HomeTile(title: String, subtitle: String, modifier: Modifier = Modifier) {
+    ElevatedCard(modifier, shape = RoundedCornerShape(18.dp), colors = CardDefaults.elevatedCardColors(containerColor = Color(0xFF19283D))) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(title, color = MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.Bold)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+private val modes = listOf("فاتورة إنترنت", "تغذية واجهة", "تغذية شام كاش", "مسبق الدفع - بيع رصيد", "مفوتر سيريتل/MTN", "فاتورة كهرباء", "فاتورة مياه", "فاتورة التعليم العالي", "تحويل شام كاش للزبون", "تحصيل دين", "إضافة دين سابق")
+
+@Composable
+private fun OperationsScreen(database: AlArrabDatabase, modifier: Modifier = Modifier) {
+    val ops = remember(database) { BusinessOperations(database) }
+    val scope = rememberCoroutineScope()
+    var mode by remember { mutableStateOf(modes.first()) }
+    var company by remember { mutableStateOf(internetCompanies.first()) }
+    var speed by remember { mutableStateOf("1") }
+    var customer by remember { mutableStateOf("") }
+    var identifier by remember { mutableStateOf("") }
+    var secondIdentifier by remember { mutableStateOf("") }
+    var reference by remember { mutableStateOf("") }
+    var paymentMethod by remember { mutableStateOf("نقداً") }
+    var amount by remember { mutableStateOf("") }
+    var interfaceCredit by remember { mutableStateOf("") }
+    var price by remember { mutableStateOf("") }
+    var cash by remember { mutableStateOf("") }
+    var fayad by remember { mutableStateOf("") }
+    var khaled by remember { mutableStateOf("") }
+    var feedback by remember { mutableStateOf("أدخل البيانات ثم احفظ الحركة") }
+    var busy by remember { mutableStateOf(false) }
+    val telecomMode = mode == "مسبق الدفع - بيع رصيد" || mode == "مفوتر سيريتل/MTN"
+    val internetMode = mode == "فاتورة إنترنت"
+    val shamTopUpMode = mode == "تغذية شام كاش"
+    val fundingMode = mode == "تغذية واجهة" || shamTopUpMode
+    val shamTransferMode = mode == "تحويل شام كاش للزبون"
+    val serviceMode = mode in listOf("فاتورة كهرباء", "فاتورة مياه", "فاتورة التعليم العالي")
+    val companyOptions = when { internetMode -> listOf("أومنيتك") + internetCompanies.filterNot { it == "أومنيتك" }; shamTopUpMode -> listOf("شام كاش فياض", "شام كاش خالد"); fundingMode -> BusinessRules.allInternetCompanies + listOf("أومنيتك", "سيريتل", "MTN"); shamTransferMode -> listOf("شام كاش فياض", "شام كاش خالد"); telecomMode -> telecomCompanies; else -> emptyList() }
+    LaunchedEffect(mode) { if (companyOptions.isNotEmpty() && company !in companyOptions) company = companyOptions.first() }
+    LaunchedEffect(company) { speed = "1" }
+
+    LazyColumn(modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+        item { Text("العمليات المالية", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.ExtraBold) }
+        item { ChoiceField("نوع العملية", mode, modes) { mode = it; feedback = "أدخل بيانات الحركة" } }
+        if (companyOptions.isNotEmpty()) item { ChoiceField("الشركة", company, companyOptions) { company = it } }
+
+        when {
+            internetMode -> {
+                item { Field("اسم الزبون", customer, { customer = it }) }
+                item { ChoiceField("طريقة الدفع", paymentMethod, listOf("نقداً", "على الحساب")) { paymentMethod = it } }
+                if (company == "أومنيتك") {
+                    item { Field("رقم هاتف الزبون", identifier, { identifier = it }, KeyboardType.Phone) }
+                    item { ChoiceField("السرعة", speed, BusinessRules.omnitechPrices.keys.toList()) { speed = it } }
+                    item { PriceBanner("قيمة الفاتورة", "${BusinessRules.omnitechPrices[speed] ?: 0} ل.س جديدة • دون عمولة") }
+                } else {
+                    item { Field("رقم الهاتف الأرضي", identifier, { identifier = it }, KeyboardType.Phone) }
+                    item { ChoiceField("السرعة", speed, internetTariffs.map { it.speed }) { speed = it } }
+                    val t = internetTariffs.first { it.speed == speed }
+                    item { PriceBanner("كلفة الواجهة ${t.interfaceCost}", "سعر الزبون ${t.customerPrice} ل.س جديدة") }
+                }
+                item { Text("سيُنشئ البرنامج رقم الفاتورة تلقائياً بعد الحفظ.", color = MaterialTheme.colorScheme.secondary) }
+            }
+            fundingMode -> {
+                item { Field("المبلغ المدفوع نقداً", amount, { amount = it }, KeyboardType.Number) }
+                if (company in telecomCompanies) {
+                    item { Field("الرصيد المضاف فعلياً إلى الواجهة", interfaceCredit, { interfaceCredit = it }, KeyboardType.Number) }
+                    val paidValue = amount.toLongOrNull() ?: 0L
+                    val creditedValue = interfaceCredit.toLongOrNull() ?: 0L
+                    val difference = kotlin.math.abs(paidValue - creditedValue)
+                    item { PriceBanner("ملخص التغذية", when {
+                        paidValue <= 0 || creditedValue <= 0 -> "أدخل المبلغين ليظهر الفرق تلقائياً"
+                        paidValue > creditedValue -> "تكلفة التغذية المسجلة: $difference ل.س"
+                        creditedValue > paidValue -> "فرق لصالح الواجهة/إيراد: $difference ل.س"
+                        else -> "لا يوجد فرق بين النقد والرصيد"
+                    }) }
+                }
+                item { Field("مرجع التغذية", reference, { reference = it }) }
+                item { Text(when (company) {
+                    "أومنيتك" -> "تضاف 10% إلى رصيد الواجهة فقط، ولا تدخل الزيادة إلى الصندوق."
+                    in telecomCompanies -> "أدخل كل مبلغ حسب إيصال الشركة؛ لا توجد نسبة مفروضة أو مبلغ محدد مسبقاً."
+                    "شام كاش فياض", "شام كاش خالد" -> "تغذية المحفظة المختارة من الصندوق بنسبة 1:1، مع إبقاء محفظة خالد مستقلة عن محفظة فياض."
+                    else -> "تغذية عادية بنسبة 1:1."
+                }, color = MaterialTheme.colorScheme.secondary) }
+            }
+            mode == "مسبق الدفع - بيع رصيد" -> {
+                item { Field("اسم الزبون", customer, { customer = it }) }
+                item { Field("رقم موبايل الزبون", identifier, { identifier = it }, KeyboardType.Phone) }
+                item { ChoiceField("طريقة الدفع", paymentMethod, listOf("نقداً", "على الحساب")) { paymentMethod = it } }
+                item { Field("قيمة الرصيد الاسمية", amount, { amount = it }, KeyboardType.Number) }
+                item { Field("المبلغ المطلوب من الزبون", price, { price = it }, KeyboardType.Number) }
+                item { Field("رقم إيصال الشركة (اختياري)", reference, { reference = it }) }
+            }
+            mode == "مفوتر سيريتل/MTN" -> {
+                item { Field("اسم الزبون", customer, { customer = it }) }
+                item { Field("رقم موبايل الزبون", identifier, { identifier = it }, KeyboardType.Phone) }
+                item { ChoiceField("طريقة الدفع", paymentMethod, listOf("نقداً", "على الحساب")) { paymentMethod = it } }
+                item { Field("قيمة الفاتورة", amount, { amount = it }, KeyboardType.Number) }
+                item { PriceBanner("العمولة 10%", "المجموع على الزبون ${((amount.toLongOrNull() ?: 0L) * 110L / 100L)} ل.س") }
+                item { Field("رقم إيصال الشركة (اختياري)", reference, { reference = it }) }
+            }
+            shamTransferMode -> {
+                item { Field("اسم الزبون", customer, { customer = it }) }
+                item { Field("رقم موبايل الزبون", identifier, { identifier = it }, KeyboardType.Phone) }
+                item { Field("مبلغ التحويل", amount, { amount = it }, KeyboardType.Number) }
+                item { Field("رقم إيصال الشركة (اختياري)", reference, { reference = it }) }
+                item { PriceBanner("بدون عمولة", "يُخصم مبلغ التحويل من المحفظة ويُضاف المبلغ نفسه إلى الصندوق.") }
+            }
+            serviceMode -> {
+                item { Field("اسم الزبون", customer, { customer = it }) }
+                item { ChoiceField("طريقة الدفع", paymentMethod, listOf("نقداً", "على الحساب")) { paymentMethod = it } }
+                if (mode == "فاتورة التعليم العالي") item { Field("رمز الدفع", identifier, { identifier = it }) }
+                else {
+                    item { Field("رقم الفوترة", identifier, { identifier = it }) }
+                    item { Field("رقم الاشتراك", secondIdentifier, { secondIdentifier = it }) }
+                }
+                item { Field("قيمة الفاتورة", amount, { amount = it }, KeyboardType.Number) }
+                item { PriceBanner("عمولة 5%", "المجموع ${((amount.toLongOrNull() ?: 0L) * 105L / 100L)} ل.س جديدة") }
+                item { Field("رقم إيصال الشركة (اختياري)", reference, { reference = it }) }
+            }
+            mode == "إضافة دين سابق" -> {
+                item { Field("اسم الزبون", customer, { customer = it }) }
+                item { Field("رقم هاتف الزبون (اختياري)", identifier, { identifier = it }, KeyboardType.Phone) }
+                item { Field("بيان الدين أو سبب الاستحقاق", secondIdentifier, { secondIdentifier = it }) }
+                item { Field("قيمة الدين السابق", amount, { amount = it }, KeyboardType.Number) }
+                item { Text("يسجل الدين على ذمة الزبون كرصيد سابق، ولا يضيفه إلى الصندوق أو أرباح اليوم.",color=MaterialTheme.colorScheme.secondary) }
+            }
+            else -> {
+                item { Field("اسم الزبون", customer, { customer = it }) }
+                item { Field("مرجع التحصيل", reference, { reference = it }) }
+                item { Field("نقداً في الصندوق", cash, { cash = it }, KeyboardType.Number) }
+                item { Field("شام كاش فياض", fayad, { fayad = it }, KeyboardType.Number) }
+                item { Field("شام كاش خالد", khaled, { khaled = it }, KeyboardType.Number) }
+                item { Text("يُرفض التحصيل إذا تجاوز الدين المسجل للزبون.", color = MaterialTheme.colorScheme.secondary) }
+            }
+        }
+        item {
+            Button(enabled = !busy, onClick = {
+                busy = true; feedback = "جارٍ التحقق والحفظ..."
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) { runCatching {
+                        val ref = reference.trim()
+                        when {
+                            internetMode -> {
+                                val key = "INTERNET-INVOICE:${java.util.UUID.randomUUID()}"
+                                val paidCash = paymentMethod == "نقداً"
+                                if (company == "أومنيتك") ops.omnitechInvoice(customer, identifier, speed, key, paidCash)
+                                else { val t = internetTariffs.first { it.speed == speed }; ops.internetInvoice(interfaceId(company), customer, identifier, t.interfaceCost, t.customerPrice, key, paidCash) }
+                            }
+                            fundingMode -> {
+                                val paid = amount.toLongOrNull() ?: error("أدخل مبلغاً صحيحاً")
+                                require(ref.isNotBlank()) { "أدخل مرجع التغذية" }
+                                when (company) {
+                                    "أومنيتك" -> ops.omnitechTopUp(paid, ref)
+                                    "سيريتل", "MTN" -> ops.prepaidTelecomTopUp(
+                                        interfaceId(company), company, paid,
+                                        interfaceCredit.toLongOrNull() ?: error("أدخل الرصيد المضاف فعلياً"), ref
+                                    )
+                                    "شام كاش فياض" -> ops.shamCashWalletTopUp("SHAM_FAYAD", company, paid, ref)
+                                    "شام كاش خالد" -> ops.shamCashWalletTopUp("SHAM_KHALED", company, paid, ref)
+                                    else -> ops.interfaceTopUp(interfaceId(company), company, paid, ref)
+                                }
+                            }
+                            mode == "مسبق الدفع - بيع رصيد" -> ops.prepaidTelecomSale(interfaceId(company), company, customer, identifier, amount.toLongOrNull() ?: error("قيمة الرصيد غير صحيحة"), price.toLongOrNull() ?: error("سعر البيع غير صحيح"), "PREPAID-SALE:$company:${ref.ifBlank { java.util.UUID.randomUUID().toString() }}", paymentMethod == "نقداً")
+                            mode == "مفوتر سيريتل/MTN" -> ops.postpaidTelecomBill(interfaceId(company), company, customer, identifier, amount.toLongOrNull() ?: error("قيمة الفاتورة غير صحيحة"), "POSTPAID:$company:${ref.ifBlank { java.util.UUID.randomUUID().toString() }}", paymentMethod == "نقداً")
+                            shamTransferMode -> ops.shamCashTransferToCustomer(
+                                if (company == "شام كاش فياض") "SHAM_FAYAD" else "SHAM_KHALED",
+                                company, customer, identifier,
+                                amount.toLongOrNull() ?: error("أدخل مبلغ تحويل صحيحاً"),
+                                ref.ifBlank { java.util.UUID.randomUUID().toString() }
+                            )
+                            mode == "فاتورة كهرباء" || mode == "فاتورة مياه" -> ops.governmentBill(if (mode == "فاتورة كهرباء") "INTERFACE_ELECTRICITY" else "INTERFACE_WATER", customer, identifier, secondIdentifier, amount.toLongOrNull() ?: error("قيمة الفاتورة غير صحيحة"), "GOV:${mode}:${ref.ifBlank { java.util.UUID.randomUUID().toString() }}", paymentMethod == "نقداً")
+                            mode == "فاتورة التعليم العالي" -> ops.higherEducationBill("INTERFACE_HIGHER_EDU", customer, identifier, amount.toLongOrNull() ?: error("قيمة الفاتورة غير صحيحة"), "HIGHER-EDU:${ref.ifBlank { java.util.UUID.randomUUID().toString() }}", paymentMethod == "نقداً")
+                            mode == "إضافة دين سابق" -> ops.recordManualCustomerDebt(customer, identifier, secondIdentifier, amount.toLongOrNull() ?: error("أدخل قيمة الدين"))
+                            else -> ops.receiveCustomerPayment(cash.toLongOrNull() ?: 0L, fayad.toLongOrNull() ?: 0L, khaled.toLongOrNull() ?: 0L, customer, reference)
+                        }
+                    } }
+                    feedback = result.fold({ when (it) { PostingResult.Duplicate -> "مرفوض: الحركة مسجلة مسبقاً."; is PostingResult.Saved -> "تم الحفظ بنجاح • رقم الفاتورة ${it.documentNumber}" } }, { "لم تُحفظ الحركة: ${it.message ?: "خطأ غير معروف"}" })
+                    busy = false
+                    if (result.isSuccess) { amount = ""; interfaceCredit = ""; price = ""; cash = ""; fayad = ""; khaled = ""; identifier = ""; secondIdentifier = ""; reference = ""; customer = ""; paymentMethod = "نقداً" }
+                }
+            }, modifier = Modifier.fillMaxWidth().height(60.dp), shape = RoundedCornerShape(18.dp)) {
+                Text(if (busy) "جارٍ الحفظ..." else "حفظ الحركة", fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.titleMedium)
+            }
+        }
+        item { Text(feedback, color = if (feedback.startsWith("تم الحفظ")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
+        item { Text("ملاحظة: تنبيه محاسبي: اختبر الأرصدة والتسويات والتقارير على بيانات تجريبية قبل اعتماد النسخة في العمل الفعلي.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+    }
+}
+
+@Composable
+private fun PriceBanner(title: String, subtitle: String) {
+    ElevatedCard(colors = CardDefaults.elevatedCardColors(containerColor = Color(0xFF1D3554)), shape = RoundedCornerShape(14.dp)) {
+        Column(Modifier.fillMaxWidth().padding(14.dp)) { Text(title, color = MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.Bold); Text(subtitle, color = Color.White) }
+    }
+}
+
+@Composable
+private fun BalancesScreen(database: AlArrabDatabase, modifier: Modifier = Modifier) {
+    var refresh by remember { mutableIntStateOf(0) }
+    var search by remember { mutableStateOf("") }
+    var balances by remember { mutableStateOf(emptyList<AccountBalance>()) }
+    LaunchedEffect(database, refresh) { balances = withContext(Dispatchers.IO) { AccountingQueries(database).accountBalances() } }
+    val filtered = balances.filter { it.accountName.contains(search.trim(), ignoreCase = true) || it.accountId.contains(search.trim(), ignoreCase = true) }
+    val interfaceBalances = balances.filter { isProviderInterfaceAccount(it.accountId) }
+    val totalSyp = interfaceBalances.filter { it.currency == CurrencyCode.SYP_NEW }.sumOf { it.balance }
+    Column(modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) { Text("أرصدة الحسابات", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)); TextButton(onClick = { refresh++ }) { Text("تحديث") } }
+        SummaryTile("إجمالي أرصدة الواجهات", "$totalSyp ل.س جديدة", Modifier.fillMaxWidth())
+        OutlinedTextField(value = search, onValueChange = { search = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("ابحث عن شركة أو محفظة أو حساب") })
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            if (filtered.isEmpty()) item { Text("لا توجد حسابات مطابقة للبحث.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            items(filtered) { a -> ListItem(headlineContent = { Text(a.accountName, fontWeight = FontWeight.SemiBold) }, supportingContent = { Text("${a.balance} ل.س جديدة") }, colors = ListItemDefaults.colors(containerColor = Color(0xFF19283D))) }
+        }
+    }
+}
+
+@Composable
+private fun ReconciliationScreen(database: AlArrabDatabase, modifier: Modifier = Modifier) {
+    val scope = rememberCoroutineScope()
+    var accounts by remember { mutableStateOf(emptyList<AccountBalance>()) }
+    var actuals by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var note by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("") }
+    var latest by remember { mutableStateOf<ReconciliationResult?>(null) }
+    var refresh by remember { mutableIntStateOf(0) }
+    val dateKey = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+    LaunchedEffect(database, refresh) {
+        val data = withContext(Dispatchers.IO) {
+            val all = AccountingQueries(database).accountBalances()
+            val saved = DailyReconciliation(database).latest()
+            Pair(all.filter { it.accountId == "CASH_SYP" || it.accountId == "SHAM_FAYAD" || it.accountId == "SHAM_KHALED" || isProviderInterfaceAccount(it.accountId) }, saved)
+        }
+        accounts = data.first
+        latest = data.second
+        actuals = emptyMap()
+    }
+    val allEntered = accounts.isNotEmpty() && accounts.all { actuals[it.accountId]?.toLongOrNull()?.let { v -> v >= 0 } == true }
+    var adjustAccount by remember { mutableStateOf("") }
+    var adjustBalance by remember { mutableStateOf("") }
+    var adjustReason by remember { mutableStateOf("") }
+    var adjustReference by remember { mutableStateOf("") }
+    val interfaces = accounts.filter { isProviderInterfaceAccount(it.accountId) }
+    LaunchedEffect(interfaces) { if (adjustAccount.isBlank() && interfaces.isNotEmpty()) adjustAccount = interfaces.first().accountId }
+    val selectedInterface = interfaces.firstOrNull { it.accountId == adjustAccount }
+    LazyColumn(modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        item { Text("المطابقة اليومية", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold) }
+        item { Text("التاريخ: $dateKey • أدخل الرصيد الفعلي الموجود لديك لكل صندوق ومحفظة وواجهة، ثم احفظ نتيجة المطابقة.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        item { Text("عدد الحسابات المطلوب جردها: ${accounts.size}", fontWeight = FontWeight.Bold) }
+        items(accounts) { account ->
+            val entered = actuals[account.accountId].orEmpty()
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF19283D)), shape = RoundedCornerShape(13.dp)) {
+                Column(Modifier.fillMaxWidth().padding(11.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(account.accountName, fontWeight = FontWeight.Bold)
+                    Text("الرصيد الدفتري: ${account.balance} ل.س جديدة", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedTextField(
+                        value = entered,
+                        onValueChange = { value -> if (value.isEmpty() || value.all(Char::isDigit)) actuals = actuals + (account.accountId to value) },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true,
+                        label = { Text("الرصيد الفعلي بعد العد") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                    )
+                }
+            }
+        }
+        item { Divider(); Text("تسوية وتعديل أرصدة الواجهات", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold) }
+        item { Text("هذه العملية تنشئ قيداً محاسبياً متوازناً على حساب فروقات التسوية، ولا تغيّر الرصيد بصمت. راجع كشف الشركة قبل الحفظ.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary) }
+        if (interfaces.isNotEmpty()) item { ChoiceField("الواجهة المراد تسويتها", selectedInterface?.accountName ?: "", interfaces.map { it.accountName }) { chosen -> adjustAccount = interfaces.first { it.accountName == chosen }.accountId; adjustBalance = "" } }
+        selectedInterface?.let { account ->
+            item { PriceBanner("الرصيد الدفتري الحالي", "${account.balance} ل.س جديدة") }
+            item { Field("الرصيد الفعلي حسب كشف الشركة", adjustBalance, { adjustBalance = it }, KeyboardType.Number) }
+            val difference = (adjustBalance.toLongOrNull() ?: account.balance) - account.balance
+            item { Text("فرق التسوية: $difference ل.س جديدة", fontWeight = FontWeight.Bold, color = if (difference == 0L) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.secondary) }
+            item { Field("سبب التسوية", adjustReason, { adjustReason = it }) }
+            item { Field("مرجع كشف الشركة / رقم العملية", adjustReference, { adjustReference = it }) }
+            item { Button(enabled = adjustBalance.toLongOrNull()?.let { it >= 0 && it != account.balance } == true && adjustReason.isNotBlank() && adjustReference.isNotBlank(), onClick = {
+                val actual = adjustBalance.toLong(); status = "جارٍ تسجيل قيد التسوية..."
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) { runCatching { DailyReconciliation(database).adjustInterfaceBalance(account.accountId, actual, adjustReason.trim(), adjustReference.trim()) } }
+                    status = result.fold({ if (it is PostingResult.Saved) "تم تسجيل قيد التسوية: ${it.transactionId}" else "مرجع التسوية مستخدم سابقاً؛ لم يتغير الرصيد." }, { "تعذر التسوية: ${it.message}" })
+                    if (result.isSuccess && result.getOrNull() is PostingResult.Saved) { adjustBalance = ""; adjustReason = ""; adjustReference = ""; refresh++ }
+                }
+            }, modifier = Modifier.fillMaxWidth().height(54.dp)) { Text("حفظ قيد التسوية") } }
+        }
+        item { OutlinedTextField(value = note, onValueChange = { note = it }, modifier = Modifier.fillMaxWidth(), label = { Text("ملاحظات المطابقة (اختياري)") }, minLines = 2) }
+        item {
+            Button(
+                onClick = {
+                    status = "جارٍ حفظ المطابقة..."
+                    val values = accounts.associate { it.accountId to (actuals[it.accountId]?.toLongOrNull() ?: 0L) }
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) { runCatching { DailyReconciliation(database).save(dateKey, values, note.trim()) } }
+                        if (result.isSuccess) {
+                            latest = result.getOrNull()
+                            status = "تم حفظ المطابقة كسجل تدقيقي. لم يتم تعديل أي رصيد أو قيد تلقائياً."
+                        } else status = "تعذر الحفظ: ${result.exceptionOrNull()?.message}"
+                    }
+                }, enabled = allEntered, modifier = Modifier.fillMaxWidth().height(56.dp), shape = RoundedCornerShape(14.dp)
+            ) { Text("حفظ المطابقة اليومية", fontWeight = FontWeight.Bold) }
+        }
+        if (!allEntered) item { Text("أدخل جميع الأرصدة الفعلية حتى تتم المطابقة الكاملة.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        if (status.isNotBlank()) item { Text(status, color = if (status.startsWith("تم")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
+        latest?.let { result ->
+            item { Divider(); Text("آخر مطابقة محفوظة: ${result.dateKey}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+            item { Text("مطابق: ${result.matchedCount} • يوجد فرق: ${result.mismatchCount}", fontWeight = FontWeight.Bold, color = if (result.mismatchCount == 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
+            items(result.lines.filter { it.difference != 0L }) { line ->
+                ListItem(headlineContent = { Text(line.accountName) }, supportingContent = { Text("دفتري: ${line.expected} • فعلي: ${line.actual} • الفرق: ${line.difference} ل.س") }, colors = ListItemDefaults.colors(containerColor = Color(0xFF3A2C22)))
+            }
+        }
+        item { Text("المطابقة تحفظ الفروقات كسجل فقط. لا تُعدّل الأرصدة تلقائياً؛ يجب مراجعة السبب قبل إجراء أي تسوية محاسبية.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    }
+}
+
+@Composable
+private fun ReportsScreen(database: AlArrabDatabase, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var period by remember { mutableStateOf("اليوم") }
+    var refresh by remember { mutableIntStateOf(0) }
+    var customers by remember { mutableStateOf(emptyList<CustomerBalance>()) }
+    var funding by remember { mutableStateOf(emptyList<InterfaceFundingTotal>()) }
+    var currentBalances by remember { mutableStateOf(emptyList<AccountBalance>()) }
+    var revenueSyp by remember { mutableStateOf(0L) }
+    var expensesSyp by remember { mutableStateOf(0L) }
+    var revenueUsd by remember { mutableStateOf(0L) }
+    var expensesUsd by remember { mutableStateOf(0L) }
+    var transactionCount by remember { mutableStateOf(0) }
+    var rangeLabel by remember { mutableStateOf("") }
+    var reportLines by remember { mutableStateOf(emptyList<String>()) }
+    var exportStatus by remember { mutableStateOf("") }
+    var transactions by remember { mutableStateOf(emptyList<TransactionReportRow>()) }
+    LaunchedEffect(database, period, refresh) {
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+            when (period) {
+                "هذا الشهر" -> set(Calendar.DAY_OF_MONTH, 1)
+                "هذه السنة" -> { set(Calendar.DAY_OF_YEAR, 1); set(Calendar.MONTH, Calendar.JANUARY) }
+            }
+        }
+        val start = cal.timeInMillis
+        val endCal = (cal.clone() as Calendar).apply {
+            when (period) { "اليوم" -> add(Calendar.DAY_OF_YEAR, 1); "هذا الشهر" -> add(Calendar.MONTH, 1); else -> add(Calendar.YEAR, 1) }
+        }
+        val end = endCal.timeInMillis
+        rangeLabel = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(cal.time) + " → " + java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(endCal.time)
+        val data = withContext(Dispatchers.IO) {
+            val q = AccountingQueries(database)
+            listOf(q.customerBalances(), q.interfaceFundingBetween(start, end), q.periodSummary(start, end), q.transactionReportBetween(start, end), q.accountBalances())
+        }
+        customers = (data[0] as List<CustomerBalance>).filter { it.currency == CurrencyCode.SYP_NEW }
+        funding = (data[1] as List<InterfaceFundingTotal>).filter { it.currency == CurrencyCode.SYP_NEW }
+        val summary = data[2] as PeriodSummary
+        transactions = (data[3] as List<TransactionReportRow>).filter { it.currency == CurrencyCode.SYP_NEW }
+        currentBalances = (data[4] as List<AccountBalance>).filter { isProviderInterfaceAccount(it.accountId) || it.accountId == "SHAM_FAYAD" || it.accountId == "SHAM_KHALED" || it.accountId == "CASH_SYP" }
+        revenueSyp = summary.revenueSyp
+        expensesSyp = summary.expensesSyp
+        revenueUsd = summary.revenueUsd
+        expensesUsd = summary.expensesUsd
+        transactionCount = summary.transactionCount
+        reportLines = buildList {
+            add("تقرير العرّاب المحاسبي")
+            add("الفترة: $period ($rangeLabel)")
+            add("عدد الحركات: $transactionCount")
+            add("إيرادات الليرة: $revenueSyp ل.س جديدة")
+            add("مصروفات الليرة: $expensesSyp ل.س جديدة")
+            add("صافي الليرة التقديري: ${revenueSyp - expensesSyp} ل.س جديدة")
+            add("ذمم الزبائن الحالية:")
+            customers.forEach { add("${it.customerName}: ${it.balance} ل.س جديدة") }
+            add("الأرصدة الحالية للصندوق والواجهات والمحافظ:")
+            currentBalances.forEach { add("${it.accountName} [${it.accountId}]: ${it.balance} ل.س جديدة") }
+            val interfaceOnly = currentBalances.filter { isProviderInterfaceAccount(it.accountId) }
+            val interfaceSypTotal = interfaceOnly.filter { it.currency == CurrencyCode.SYP_NEW }.sumOf { it.balance }
+            add("إجمالي أرصدة الواجهات بالليرة: $interfaceSypTotal ل.س جديدة")
+            add("تغذية الواجهات والمحافظ خلال الفترة:")
+            funding.forEach { add("${it.accountId}: رصيد ${it.interfaceCredited}، نقد ${it.cashPaid} ل.س") }
+            add("تفاصيل الحركات:")
+            transactions.forEach { row -> add("${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(java.util.Date(row.timestamp))} | ${row.type} | ${row.customerName} | ${row.description} | ${row.amount} ل.س | ${row.status}") }
+        }
+    }
+    val pdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+        if (uri != null) scope.launch { val result = withContext(Dispatchers.IO) { runCatching { writeReportPdf(context, uri, reportLines) } }; exportStatus = if (result.isSuccess) "تم حفظ ملف PDF" else "تعذر تصدير PDF: ${result.exceptionOrNull()?.message}" }
+    }
+    val excelLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")) { uri ->
+        if (uri != null) scope.launch { val result = withContext(Dispatchers.IO) { runCatching { writeReportExcel(context, uri, reportLines) } }; exportStatus = if (result.isSuccess) "تم حفظ ملف Excel" else "تعذر تصدير Excel: ${result.exceptionOrNull()?.message}" }
+    }
+    val profitSyp = revenueSyp - expensesSyp
+    val profitUsd = revenueUsd - expensesUsd
+    LazyColumn(modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item { Text("التقارير والكشوف", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold) }
+        item { ChoiceField("الفترة", period, listOf("اليوم", "هذا الشهر", "هذه السنة")) { period = it } }
+        item { Text(rangeLabel, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (exportStatus.isNotBlank()) item { Text(exportStatus, color = MaterialTheme.colorScheme.primary) }
+        item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SummaryTile("عدد الحركات", transactionCount.toString(), Modifier.weight(1f))
+            SummaryTile("إيرادات الليرة", "$revenueSyp ل.س", Modifier.weight(1f))
+        } }
+        item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SummaryTile("مصروفات الليرة", "$expensesSyp ل.س", Modifier.weight(1f))
+            SummaryTile("صافي الليرة التقديري", "$profitSyp ل.س", Modifier.weight(1f))
+        } }
+        item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { pdfLauncher.launch("AlArrab-${period}-report.pdf") }, modifier = Modifier.weight(1f).height(54.dp), shape = RoundedCornerShape(14.dp)) { Text("تصدير PDF", fontWeight = FontWeight.Bold) }
+            OutlinedButton(onClick = { excelLauncher.launch("AlArrab-${period}-report.xlsx") }, modifier = Modifier.weight(1f).height(54.dp), shape = RoundedCornerShape(14.dp)) { Text("تصدير Excel", fontWeight = FontWeight.Bold) }
+        } }
+        item { Text("تفاصيل حركات الفترة", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+        if (transactions.isEmpty()) item { Text("لا توجد حركات في الفترة المحددة.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        items(transactions) { t -> ListItem(headlineContent = { Text(t.description.ifBlank { t.type }) }, supportingContent = { Text("${t.customerName} • ${t.amount} ل.س جديدة • ${java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US).format(java.util.Date(t.timestamp))}") }, colors = ListItemDefaults.colors(containerColor = Color(0xFF19283D))) }
+        item { Text("ذمم الزبائن الحالية", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+        if (customers.isEmpty()) item { Text("لا توجد ذمم ظاهرة حالياً.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        items(customers) { c -> ListItem(headlineContent = { Text(c.customerName) }, supportingContent = { Text("${c.balance} ل.س جديدة") }, colors = ListItemDefaults.colors(containerColor = Color(0xFF19283D))) }
+        item { Text("الأرصدة الحالية لجميع الواجهات والمحافظ", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+        items(currentBalances) { b -> ListItem(headlineContent = { Text(b.accountName) }, supportingContent = { Text("${b.balance} ل.س جديدة") }, colors = ListItemDefaults.colors(containerColor = Color(0xFF19283D))) }
+        val balanceSypTotal = currentBalances.filter { it.currency == CurrencyCode.SYP_NEW }.sumOf { it.balance }
+        item { Text("إجمالي الأرصدة: $balanceSypTotal ل.س جديدة", fontWeight = FontWeight.Bold) }
+        item { Text("تغذية الواجهات والمحافظ خلال الفترة", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+        if (funding.isEmpty()) item { Text("لا توجد تغذيات مسجلة في الفترة.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        items(funding) { f -> ListItem(headlineContent = { Text(f.accountId) }, supportingContent = { Text("إضافة رصيد: ${f.interfaceCredited} • نقد مدفوع: ${f.cashPaid} ل.س") }, colors = ListItemDefaults.colors(containerColor = Color(0xFF19283D))) }
+        item { Text("تنبيه محاسبي: صافي الربح تقديري، ويساوي الإيرادات المسجلة ناقص المصروفات المسجلة. راجع القيود قبل الاعتماد.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        item { TextButton(onClick = { refresh++ }) { Text("تحديث التقرير") } }
+    }
+}
+
+@Composable
+private fun ExpenseEntryScreen(database: AlArrabDatabase, modifier: Modifier = Modifier) {
+    val operations = remember(database) { BusinessOperations(database) }
+    val scope = rememberCoroutineScope()
+    var description by remember { mutableStateOf("") }
+    var amount by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var rows by remember { mutableStateOf(emptyList<Pair<String,Long>>()) }
+    var refresh by remember { mutableIntStateOf(0) }
+    LaunchedEffect(database,refresh) {
+        rows=withContext(Dispatchers.IO) {
+            val result= mutableListOf<Pair<String,Long>>()
+            database.readableDatabase.rawQuery("SELECT description,COALESCE(SUM(j.debit),0) FROM transactions t JOIN journal_entries j ON j.transaction_id=t.id WHERE t.transaction_type='DAILY_EXPENSE' AND t.status='POSTED' AND j.account_id='EXPENSES' GROUP BY t.id ORDER BY t.created_at DESC LIMIT 50",null).use { c -> while(c.moveToNext()) result += c.getString(0) to c.getLong(1) }
+            result
+        }
+    }
+    LazyColumn(modifier.fillMaxSize().padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        item { Text("المصروفات",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.ExtraBold) }
+        item { Text("كل مصروف يُسجل كقيد مستقل ويُخصم مباشرة من الصندوق النقدي.",color=MaterialTheme.colorScheme.onSurfaceVariant) }
+        item { Field("بيان المصروف",description,{description=it}) }
+        item { Field("المبلغ بالليرة السورية الجديدة",amount,{amount=it},KeyboardType.Number) }
+        item { Button(enabled=!busy,onClick={
+            busy=true
+            scope.launch {
+                val result=withContext(Dispatchers.IO){runCatching{operations.recordDailyExpense(description,amount.toLongOrNull()?:error("أدخل مبلغاً صحيحاً"))}}
+                status=result.fold({if(it is PostingResult.Saved) "تم تسجيل المصروف • رقم المستند ${it.documentNumber}" else "الحركة مسجلة مسبقاً"},{"تعذر تسجيل المصروف: ${it.message}"})
+                if(result.isSuccess){description="";amount="";refresh++}
+                busy=false
+            }
+        },modifier=Modifier.fillMaxWidth()){Text(if(busy) "جارٍ الحفظ..." else "حفظ المصروف") } }
+        if(status.isNotBlank()) item { Text(status,color=MaterialTheme.colorScheme.primary) }
+        item { Text("المصروفات الأخيرة",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold) }
+        item { Text("إجمالي السجل المعروض: ${rows.sumOf{it.second}} ل.س",fontWeight=FontWeight.Bold,color=MaterialTheme.colorScheme.secondary) }
+        items(rows) { row -> ListItem(headlineContent={Text(row.first)},supportingContent={Text("${row.second} ل.س جديدة")},colors=ListItemDefaults.colors(containerColor=Color(0xFF19283D))) }
+    }
+}
+
+@Composable
+private fun DebtReportsScreen(database: AlArrabDatabase, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var search by remember { mutableStateOf("") }
+    var customers by remember { mutableStateOf(emptyList<DebtCustomerSummary>()) }
+    var selected by remember { mutableStateOf("") }
+    var ledger by remember { mutableStateOf(emptyList<DebtLedgerEntry>()) }
+    var status by remember { mutableStateOf("") }
+    var refresh by remember { mutableIntStateOf(0) }
+    LaunchedEffect(database, search, refresh) {
+        customers = withContext(Dispatchers.IO) { AccountingQueries(database).debtCustomers(search.trim()) }
+        if (selected.isNotBlank()) ledger = withContext(Dispatchers.IO) { AccountingQueries(database).customerDebtLedger(selected) }
+    }
+    val dateFormat = remember { java.text.SimpleDateFormat("yyyy/MM/dd HH:mm", java.util.Locale("ar")) }
+    val exportLines = remember(customers, selected, ledger) {
+        buildList {
+            add(if (selected.isBlank()) "كشف جميع ديون الزبائن" else "كشف حساب الديون للزبون: $selected")
+            add("العملة: الليرة السورية الجديدة")
+            if (selected.isBlank()) {
+                add("اسم الزبون | رقم الهاتف | إجمالي الدين | إجمالي التحصيل | المتبقي")
+                customers.forEach { add("${it.customerName} | ${it.phone} | ${it.totalDebt} | ${it.totalPaid} | ${it.remaining}") }
+                add("الإجمالي | | ${customers.sumOf { it.totalDebt }} | ${customers.sumOf { it.totalPaid }} | ${customers.sumOf { it.remaining }}")
+            } else {
+                add("رقم المستند | التاريخ | البيان | نوع الحركة | مدين | دائن | الرصيد المتبقي")
+                ledger.forEach { add("${it.documentNumber} | ${dateFormat.format(java.util.Date(it.timestamp))} | ${it.description} | ${it.transactionType} | ${it.debit} | ${it.credit} | ${it.runningBalance}") }
+                add("الرصيد النهائي: ${ledger.lastOrNull()?.runningBalance ?: 0} ل.س")
+            }
+        }
+    }
+    val pdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+        if (uri != null) scope.launch { val result=withContext(Dispatchers.IO){runCatching{writeReportPdf(context,uri,exportLines)}}; status=if(result.isSuccess) "تم حفظ كشف الديون PDF" else "تعذر تصدير PDF: ${result.exceptionOrNull()?.message}" }
+    }
+    val excelLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")) { uri ->
+        if (uri != null) scope.launch { val result=withContext(Dispatchers.IO){runCatching{writeReportExcel(context,uri,exportLines)}}; status=if(result.isSuccess) "تم حفظ كشف الديون Excel" else "تعذر تصدير Excel: ${result.exceptionOrNull()?.message}" }
+    }
+    LazyColumn(modifier.fillMaxSize().padding(16.dp), verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        item { Text("تقارير الديون", style=MaterialTheme.typography.headlineSmall, fontWeight=FontWeight.ExtraBold) }
+        item { Text("هذا القسم مستقل عن المبيعات والمصروفات والأرباح، ويعرض فقط الحركات التي أثرت فعلياً على ذمم الزبائن.", color=MaterialTheme.colorScheme.onSurfaceVariant) }
+        item { Field("ابحث باسم الزبون أو رقم هاتفه",search,{search=it}) }
+        item { Text("كشف جميع الزبائن المدينين",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold) }
+        item { Text("عدد المدينين: ${customers.size}  •  إجمالي الدين: ${customers.sumOf{it.totalDebt}}  •  المحصل: ${customers.sumOf{it.totalPaid}}  •  المتبقي: ${customers.sumOf{it.remaining}} ل.س",color=MaterialTheme.colorScheme.secondary,fontWeight=FontWeight.Bold) }
+        if(customers.isEmpty()) item { Text("لا توجد ديون مستحقة حالياً.",color=MaterialTheme.colorScheme.onSurfaceVariant) }
+        items(customers) { row ->
+            Card(onClick={selected=row.customerName;status=""},colors=CardDefaults.cardColors(containerColor=if(selected==row.customerName) Color(0xFF29496E) else Color(0xFF19283D))) {
+                Column(Modifier.fillMaxWidth().padding(12.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                    Text(row.customerName,fontWeight=FontWeight.Bold,color=Color.White)
+                    if(row.phone.isNotBlank()) Text("الهاتف: ${row.phone}",style=MaterialTheme.typography.bodySmall,color=Color(0xFFB9CBE0))
+                    Text("الدين: ${row.totalDebt}  •  المحصل: ${row.totalPaid}  •  المتبقي: ${row.remaining} ل.س",color=Color(0xFFE2B65C),fontWeight=FontWeight.Bold)
+                }
+            }
+        }
+        item { Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            Button(onClick={selected="";pdfLauncher.launch("كشف-جميع-الديون.pdf")},modifier=Modifier.weight(1f)){Text("PDF لجميع الزبائن")}
+            OutlinedButton(onClick={selected="";excelLauncher.launch("كشف-جميع-الديون.xlsx")},modifier=Modifier.weight(1f)){Text("Excel للجميع")}
+        } }
+        if(selected.isNotBlank()) {
+            item { HorizontalDivider() }
+            item { Text("كشف حساب الزبون: $selected",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold) }
+            item { Text("كل فاتورة آجلة وكل تحصيل يظهر كسطر مستقل، مع الرصيد الجاري بعد كل حركة.",color=MaterialTheme.colorScheme.onSurfaceVariant) }
+            items(ledger) { row ->
+                Card(colors=CardDefaults.cardColors(containerColor=Color(0xFF19283D))) {
+                    Column(Modifier.fillMaxWidth().padding(11.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                        Text("${row.documentNumber} • ${row.description}",fontWeight=FontWeight.Bold)
+                        Text(dateFormat.format(java.util.Date(row.timestamp)),style=MaterialTheme.typography.bodySmall,color=Color(0xFFB9CBE0))
+                        val movementLabel = when { row.transactionType == "CUSTOMER_COLLECTION" -> "تحصيل"; row.transactionType.startsWith("REVERSAL_") -> "عكس أو إلغاء"; else -> "دين أو فاتورة آجلة" }
+                        Text("$movementLabel • مدين: ${row.debit} • دائن: ${row.credit} • المتبقي: ${row.runningBalance} ل.س",color=if(row.transactionType=="CUSTOMER_COLLECTION") Color(0xFF8ED6B0) else Color(0xFFFFC66D),fontWeight=FontWeight.SemiBold)
+                    }
+                }
+            }
+            item { Text("الرصيد النهائي: ${ledger.lastOrNull()?.runningBalance ?: 0} ل.س جديدة",fontWeight=FontWeight.ExtraBold,color=MaterialTheme.colorScheme.secondary) }
+            item { Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                Button(onClick={pdfLauncher.launch("كشف-ديون-${selected}.pdf")},modifier=Modifier.weight(1f)){Text("PDF للزبون")}
+                OutlinedButton(onClick={excelLauncher.launch("كشف-ديون-${selected}.xlsx")},modifier=Modifier.weight(1f)){Text("Excel للزبون")}
+            } }
+            item { TextButton(onClick={selected="";ledger=emptyList()}){Text("العودة إلى كشف الجميع")} }
+        }
+        if(status.isNotBlank()) item { Text(status,color=MaterialTheme.colorScheme.primary) }
+        item { TextButton(onClick={refresh++}){Text("تحديث كشوف الديون")} }
+    }
+}
+
+private fun xmlEscape(value: String): String = value
+    .replace("&", "&amp;")
+    .replace("<", "&lt;")
+    .replace(">", "&gt;")
+    .replace("\"", "&quot;")
+    .replace("'", "&apos;")
+
+private fun writeZipText(zip: java.util.zip.ZipOutputStream, name: String, content: String) {
+    zip.putNextEntry(java.util.zip.ZipEntry(name))
+    zip.write(content.toByteArray(Charsets.UTF_8))
+    zip.closeEntry()
+}
+
+/** Creates a real OOXML .xlsx workbook (not SpreadsheetML XML renamed to .xls). */
+private fun writeReportExcel(context: Context, uri: Uri, lines: List<String>) {
+    val detailsMarker = "تفاصيل الحركات:"
+    val detailsStart = lines.indexOf(detailsMarker)
+    val summaryLines = if (detailsStart >= 0) lines.take(detailsStart) else lines
+    val detailLines = if (detailsStart >= 0) lines.drop(detailsStart + 1) else emptyList()
+
+    val summaryRows = mutableListOf<List<String>>()
+    summaryRows += listOf("تقرير العرّاب المحاسبي")
+    summaryLines.forEach { summaryRows += listOf(it) }
+
+    val detailRows = mutableListOf<List<String>>()
+    detailRows += listOf("التاريخ والوقت", "نوع الحركة", "الزبون", "الوصف", "المبلغ", "الحالة")
+    detailLines.forEach { line ->
+        val parts = line.split(" | ", limit = 6)
+        detailRows += if (parts.size == 6) parts else listOf(line)
+    }
+
+    val balanceRows = mutableListOf<List<String>>()
+    balanceRows += listOf("بيان الأرصدة والذمم")
+    val balanceSections = listOf("ذمم الزبائن الحالية:", "الأرصدة الحالية للصندوق والواجهات والمحافظ:", "تغذية الواجهات والمحافظ خلال الفترة:")
+    var inBalanceSection = false
+    lines.forEach { line ->
+        if (balanceSections.any { line == it }) inBalanceSection = true
+        if (line == detailsMarker) inBalanceSection = false
+        if (inBalanceSection) balanceRows += listOf(line)
+    }
+
+    val sheets = listOf(
+        "ملخص التقرير" to summaryRows,
+        "تفاصيل الحركات" to detailRows,
+        "الأرصدة والذمم" to balanceRows
+    )
+    val contentTypes = buildString {
+        append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+        append("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">")
+        append("<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>")
+        append("<Default Extension=\"xml\" ContentType=\"application/xml\"/>")
+        append("<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>")
+        append("<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>")
+        sheets.indices.forEach { append("<Override PartName=\"/xl/worksheets/sheet${it + 1}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>") }
+        append("</Types>")
+    }
+    val rootRels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"""
+    val workbook = buildString {
+        append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets>")
+        sheets.forEachIndexed { index, sheet -> append("<sheet name=\"${xmlEscape(sheet.first)}\" sheetId=\"${index + 1}\" r:id=\"rId${index + 1}\"/>") }
+        append("</sheets></workbook>")
+    }
+    val workbookRels = buildString {
+        append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">")
+        sheets.indices.forEach { index -> append("<Relationship Id=\"rId${index + 1}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet${index + 1}.xml\"/>") }
+        append("<Relationship Id=\"rId${sheets.size + 1}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>")
+    }
+    val styles = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Arial"/></font><font><b/><sz val="12"/><color rgb="FFFFFFFF"/><name val="Arial"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF183153"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="1" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"""
+
+    fun columnName(number: Int): String {
+        var n = number
+        var result = ""
+        while (n > 0) {
+            val remainder = (n - 1) % 26
+            result = ('A'.code + remainder).toChar() + result
+            n = (n - 1) / 26
+        }
+        return result
+    }
+    fun worksheet(rows: List<List<String>>): String = buildString {
+        append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetViews><sheetView rightToLeft=\"1\" workbookViewId=\"0\"/></sheetViews><sheetFormatPr defaultRowHeight=\"20\"/><sheetData>")
+        rows.forEachIndexed { rowIndex, row ->
+            append("<row r=\"${rowIndex + 1}\">")
+            row.forEachIndexed { colIndex, value ->
+                val ref = "${columnName(colIndex + 1)}${rowIndex + 1}"
+                val style = if (rowIndex == 0) " s=\"1\"" else ""
+                append("<c r=\"$ref\" t=\"inlineStr\"$style><is><t xml:space=\"preserve\">${xmlEscape(value)}</t></is></c>")
+            }
+            append("</row>")
+        }
+        append("</sheetData><autoFilter ref=\"A1:${columnName((rows.maxOfOrNull { it.size } ?: 1).coerceAtLeast(1))}${rows.size.coerceAtLeast(1)}\"/></worksheet>")
+    }
+
+    context.contentResolver.openOutputStream(uri)?.use { output ->
+        java.util.zip.ZipOutputStream(output).use { zip ->
+            writeZipText(zip, "[Content_Types].xml", contentTypes)
+            writeZipText(zip, "_rels/.rels", rootRels)
+            writeZipText(zip, "xl/workbook.xml", workbook)
+            writeZipText(zip, "xl/_rels/workbook.xml.rels", workbookRels)
+            writeZipText(zip, "xl/styles.xml", styles)
+            sheets.forEachIndexed { index, sheet -> writeZipText(zip, "xl/worksheets/sheet${index + 1}.xml", worksheet(sheet.second)) }
+        }
+    } ?: error("تعذر إنشاء ملف Excel")
+}
+
+private fun buildRtlLayout(text: String, paint: TextPaint, width: Int): StaticLayout =
+    StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
+        .setAlignment(Layout.Alignment.ALIGN_OPPOSITE)
+        .setTextDirection(TextDirectionHeuristics.RTL)
+        .setIncludePad(false)
+        .setLineSpacing(4f, 1f)
+        .build()
+
+/** Uses Android's text layout engine so Arabic shaping, joining and RTL ordering are preserved. */
+private fun writeReportPdf(context: Context, uri: Uri, lines: List<String>) {
+    val document = PdfDocument()
+    val pageWidth = 595
+    val pageHeight = 842
+    val margin = 36f
+    val textWidth = (pageWidth - margin * 2).toInt()
+    val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 12.5f; color = android.graphics.Color.BLACK }
+    val headingPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 17f; color = android.graphics.Color.rgb(24, 49, 83); isFakeBoldText = true }
+    val sectionPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 13.5f; color = android.graphics.Color.rgb(24, 49, 83); isFakeBoldText = true }
+    var pageNumber = 1
+    var page = document.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
+    var canvas = page.canvas
+    var y = 42f
+
+    fun drawTextBlock(text: String, paint: TextPaint, gap: Float) {
+        val layout = buildRtlLayout(text, paint, textWidth)
+        if (y + layout.height > pageHeight - 48f && y > 60f) {
+            canvas.drawText("Page $pageNumber", pageWidth - margin, pageHeight - 20f, Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 9f; textAlign = Paint.Align.RIGHT; color = android.graphics.Color.GRAY })
+            document.finishPage(page)
+            pageNumber++
+            page = document.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
+            canvas = page.canvas
+            y = 42f
+        }
+        canvas.save()
+        canvas.translate(margin, y)
+        layout.draw(canvas)
+        canvas.restore()
+        y += layout.height + gap
+    }
+
+    try {
+        drawTextBlock("AL ARRAB • العرّاب", headingPaint, 14f)
+        lines.forEachIndexed { index, line ->
+            if (line.isBlank()) return@forEachIndexed
+            val paint = when {
+                index == 0 || line.startsWith("تقرير") -> headingPaint
+                line.endsWith(":") -> sectionPaint
+                else -> bodyPaint
+            }
+            drawTextBlock(line, paint, 7f)
+        }
+        canvas.drawText("Page $pageNumber", pageWidth - margin, pageHeight - 20f, Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 9f; textAlign = Paint.Align.RIGHT; color = android.graphics.Color.GRAY })
+        document.finishPage(page)
+        context.contentResolver.openOutputStream(uri)?.use { document.writeTo(it) } ?: error("تعذر إنشاء ملف PDF")
+    } finally {
+        document.close()
+    }
+}
+
+@Composable
+private fun ChoiceField(label: String, selected: String, options: List<String>, onSelected: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
+        Box {
+            OutlinedButton(
+                onClick = { expanded = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
+                shape = RoundedCornerShape(15.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF526B89))
+            ) { Text(selected, modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold) }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) { options.forEach { option -> DropdownMenuItem(text = { Text(option) }, onClick = { onSelected(option); expanded = false }) } }
+        }
+    }
+}
+
+@Composable
+private fun Field(label: String, value: String, onValue: (String) -> Unit, keyboard: KeyboardType = KeyboardType.Text) {
+    OutlinedTextField(
+        value = value, onValueChange = onValue, label = { Text(label) },
+        modifier = Modifier.fillMaxWidth(), singleLine = true,
+        shape = RoundedCornerShape(15.dp),
+        keyboardOptions = KeyboardOptions(keyboardType = keyboard),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = Color(0xFFE2B65C),
+            focusedLabelColor = Color(0xFFE2B65C),
+            cursorColor = Color(0xFFE2B65C)
+        )
+    )
+}
+
+
+@Composable
+private fun BackupRestoreScreen(database: AlArrabDatabase, modifier: Modifier = Modifier, onRestoreComplete: () -> Unit = {}) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var status by remember { mutableStateOf("اختر مكان الحفظ في Google Drive أو أي مساحة تخزين آمنة.") }
+    var busy by remember { mutableStateOf(false) }
+    val createBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) scope.launch {
+            busy = true
+            status = try {
+                withContext(Dispatchers.IO) {
+                    database.writableDatabase.rawQuery("PRAGMA wal_checkpoint(FULL)", null).use { cursor ->
+                        require(cursor.moveToFirst() && cursor.getInt(0) == 0) { "تعذر تثبيت معاملات قاعدة البيانات قبل النسخ" }
+                    }
+                    val dbFile = context.getDatabasePath("alarrab_accounting_v2.db")
+                    require(dbFile.exists() && dbFile.length() > 0) { "ملف قاعدة البيانات غير موجود" }
+                    context.contentResolver.openOutputStream(uri, "w").use { output ->
+                        requireNotNull(output) { "تعذر فتح مكان النسخ الاحتياطي" }
+                        ZipOutputStream(output).use { zip ->
+                            zip.putNextEntry(ZipEntry("alarrab_accounting_v2.db"))
+                            FileInputStream(dbFile).use { input -> input.copyTo(zip) }
+                            zip.closeEntry()
+                            zip.putNextEntry(ZipEntry("backup-info.txt"))
+                            zip.write("AlArrab database backup\nformat=1\ncreated=${System.currentTimeMillis()}\n".toByteArray(Charsets.UTF_8))
+                            zip.closeEntry()
+                        }
+                    }
+                }
+                "تم إنشاء النسخة الاحتياطية بنجاح. احتفظ بها في حساب Google Drive الذي اخترته. الملف غير مشفر؛ احمِ حساب Google ولا تشارك النسخة مع الآخرين."
+            } catch (e: Exception) { "فشل النسخ الاحتياطي: ${e.message ?: "خطأ غير معروف"}" }
+            busy = false
+        }
+    }
+    val restoreBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            busy = true
+            var databaseWasClosed = false
+            status = try {
+                withContext(Dispatchers.IO) {
+                    val temp = File(context.cacheDir, "alarrab_restore_candidate.db")
+                    var found = false
+                    context.contentResolver.openInputStream(uri).use { input ->
+                        requireNotNull(input) { "تعذر قراءة ملف النسخة" }
+                        ZipInputStream(input).use { zip ->
+                            while (true) {
+                                val entry = zip.nextEntry ?: break
+                                if (entry.name == "alarrab_accounting_v2.db") {
+                                    FileOutputStream(temp).use { out -> zip.copyTo(out) }
+                                    found = true
+                                }
+                                zip.closeEntry()
+                            }
+                        }
+                    }
+                    require(found && temp.exists() && temp.length() > 0) { "الملف ليس نسخة عرّاب صالحة" }
+                    val check = SQLiteDatabase.openDatabase(temp.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
+                    try {
+                        check.rawQuery("PRAGMA integrity_check", null).use { cursor ->
+                            require(cursor.moveToFirst() && cursor.getString(0) == "ok") { "قاعدة البيانات تالفة؛ لم يتم استبدال بياناتك" }
+                        }
+                        val tables = mutableSetOf<String>()
+                        check.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c -> while (c.moveToNext()) tables.add(c.getString(0)) }
+                        require(tables.containsAll(setOf("accounts", "transactions", "journal_entries"))) { "بنية النسخة لا تطابق نظام العرّاب" }
+                    } finally { check.close() }
+                    database.close()
+                    databaseWasClosed = true
+                    val target = context.getDatabasePath("alarrab_accounting_v2.db")
+                    target.parentFile?.mkdirs()
+                    val staged = File(target.parentFile, "alarrab_restore_staged.db")
+                    temp.copyTo(staged, overwrite = true)
+                    if (target.exists()) {
+                        val old = File(target.parentFile, "alarrab_before_restore.db")
+                        target.copyTo(old, overwrite = true)
+                    }
+                    File(target.absolutePath + "-wal").delete()
+                    File(target.absolutePath + "-shm").delete()
+                    if (!staged.renameTo(target)) {
+                        staged.copyTo(target, overwrite = true)
+                        staged.delete()
+                    }
+                    temp.delete()
+                }
+                "تمت استعادة قاعدة البيانات والتحقق من سلامتها. سيعاد فتح التطبيق تلقائياً على البيانات المستعادة."
+            } catch (e: Exception) { "فشلت الاستعادة دون اعتماد ملف غير صالح: ${e.message ?: "خطأ غير معروف"}" }
+            busy = false
+            if (databaseWasClosed) onRestoreComplete()
+        }
+    }
+    LazyColumn(modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        item {
+            ElevatedCard(colors = CardDefaults.elevatedCardColors(containerColor = Color(0xFF1D3554)), shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(Icons.Default.Cloud, contentDescription = null, tint = Color(0xFFE2B65C), modifier = Modifier.size(38.dp))
+                    Text("النسخ الاحتياطي والاستعادة", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                    Text("احمِ جميع حساباتك وحركاتك المحاسبية بنسخة يمكنك حفظها في حساب Google Drive الذي تختاره.", color = Color(0xFFD7E3F2))
+                }
+            }
+        }
+        item {
+            Button(onClick = { createBackup.launch("AlArrab-Backup-${System.currentTimeMillis()}.zip") }, enabled = !busy, modifier = Modifier.fillMaxWidth().height(58.dp), shape = RoundedCornerShape(16.dp)) {
+                Icon(Icons.Default.Cloud, contentDescription = null); Spacer(Modifier.width(10.dp)); Text("إنشاء نسخة احتياطية إلى Google Drive", fontWeight = FontWeight.Bold)
+            }
+        }
+        item {
+            OutlinedButton(onClick = { restoreBackup.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }, enabled = !busy, modifier = Modifier.fillMaxWidth().height(58.dp), shape = RoundedCornerShape(16.dp)) {
+                Icon(Icons.Default.SyncAlt, contentDescription = null); Spacer(Modifier.width(10.dp)); Text("استعادة نسخة احتياطية", fontWeight = FontWeight.Bold)
+            }
+        }
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant), shape = RoundedCornerShape(16.dp)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("طريقة الاستخدام", fontWeight = FontWeight.Bold)
+                    Text("1. اضغط إنشاء نسخة احتياطية.\n2. من نافذة الحفظ اختر Google Drive ثم الحساب والمجلد.\n3. للاستعادة اختر ملف النسخة المحفوظة من Google Drive.\n4. لا تحذف النسخة القديمة قبل التأكد من نجاح الاستعادة.", style = MaterialTheme.typography.bodyMedium)
+                    Text("تنبيه: الاستعادة تستبدل قاعدة البيانات الحالية ببيانات النسخة المختارة. احتفظ بنسخة حديثة من بياناتك الحالية قبل الاستعادة. ملف النسخة غير مشفر ويحتوي بياناتك المحاسبية.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        item { if (busy) LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        item { Text(status, color = if (status.startsWith("تم")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) }
+    }
+}
+
+
+========================================
+FILE: app/src/main/java/com/alarab/accounting/accounting/AccountingEngine.kt
+========================================
+package com.alarab.accounting.accounting
+
+import android.content.ContentValues
+import android.database.sqlite.SQLiteDatabase
+import com.alarab.accounting.data.AlArrabDatabase
+import java.util.UUID
+
+enum class CurrencyCode { SYP_NEW, USD }
+
+data class Posting(
+    val accountId: String,
+    val debit: Long = 0,
+    val credit: Long = 0,
+    val currency: CurrencyCode
+)
+
+data class NewTransaction(
+    val externalKey: String?,
+    val type: String,
+    val description: String,
+    val customerName: String?,
+    val identifier: String?,
+    val currency: CurrencyCode,
+    val postings: List<Posting>,
+    val createdAt: Long = System.currentTimeMillis(),
+    val reversedTransactionId: String? = null
+)
+
+sealed class PostingResult {
+    data class Saved(val transactionId: String, val documentNumber: String = "") : PostingResult()
+    data object Duplicate : PostingResult()
+}
+
+/** Double-entry posting engine. Each transaction is committed atomically. */
+class AccountingEngine(private val helper: AlArrabDatabase) {
+
+    fun post(input: NewTransaction): PostingResult {
+        validate(input)
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            if (existsExternalKey(db, input.externalKey)) return PostingResult.Duplicate
+            validateAccountCurrencies(db, input)
+            validateProviderBalances(db, input)
+            val id = insertTransaction(db, input)
+            db.setTransactionSuccessful()
+            return PostingResult.Saved(id, readDocumentNumber(db, id))
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /**
+     * Customer collection is validated and posted under the same SQLite write
+     * transaction, preventing two concurrent collections from exceeding debt.
+     */
+    fun postCustomerCollection(
+        input: NewTransaction,
+        customerName: String,
+        amount: Long
+    ): PostingResult {
+        require(customerName.isNotBlank() && amount > 0)
+        require(input.type == "CUSTOMER_COLLECTION")
+        require(input.customerName?.trim() == customerName.trim())
+        require(input.currency == CurrencyCode.SYP_NEW)
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            if (existsExternalKey(db, input.externalKey)) return PostingResult.Duplicate
+            db.rawQuery(
+                "SELECT COALESCE(SUM(j.debit - j.credit),0) " +
+                    "FROM journal_entries j JOIN transactions t ON t.id = j.transaction_id " +
+                    "WHERE j.account_id = 'RECEIVABLES' AND j.currency = ? " +
+                    "AND t.customer_name = ? AND t.status IN ('POSTED','REVERSED')",
+                arrayOf(input.currency.name, customerName.trim())
+            ).use { c ->
+                c.moveToFirst()
+                val outstanding = c.getLong(0).coerceAtLeast(0)
+                require(amount <= outstanding) {
+                    "قيمة التحصيل تتجاوز ذمة الزبون. المتبقي: $outstanding"
+                }
+            }
+            validate(input)
+            validateAccountCurrencies(db, input)
+            validateProviderBalances(db, input)
+            val id = insertTransaction(db, input)
+            db.setTransactionSuccessful()
+            return PostingResult.Saved(id, readDocumentNumber(db, id))
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Reversal and original-status update are one atomic operation. */
+    fun reverse(
+        transactionId: String,
+        reason: String,
+        now: Long = System.currentTimeMillis()
+    ): PostingResult {
+        require(reason.isNotBlank())
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            var currency: CurrencyCode? = null
+            var type = ""
+            var customer: String? = null
+            var identifier: String? = null
+            db.rawQuery(
+                "SELECT currency, transaction_type, customer_name, identifier, status " +
+                    "FROM transactions WHERE id = ?",
+                arrayOf(transactionId)
+            ).use { c ->
+                require(c.moveToFirst()) { "Transaction not found" }
+                require(c.getString(4) == "POSTED") { "Only posted transactions can be reversed" }
+                currency = CurrencyCode.valueOf(c.getString(0))
+                type = c.getString(1)
+                customer = c.getString(2)
+                identifier = c.getString(3)
+            }
+
+            val rows = mutableListOf<Posting>()
+            db.rawQuery(
+                "SELECT account_id, debit, credit, currency FROM journal_entries WHERE transaction_id = ?",
+                arrayOf(transactionId)
+            ).use { c ->
+                while (c.moveToNext()) {
+                    rows += Posting(
+                        accountId = c.getString(0),
+                        debit = c.getLong(2),
+                        credit = c.getLong(1),
+                        currency = CurrencyCode.valueOf(c.getString(3))
+                    )
+                }
+            }
+            require(rows.isNotEmpty()) { "Transaction has no journal entries" }
+
+            val reversal = NewTransaction(
+                externalKey = "REVERSAL:$transactionId",
+                type = "REVERSAL_$type",
+                description = "عكس الحركة: $reason",
+                customerName = customer,
+                identifier = identifier,
+                currency = currency!!,
+                postings = rows,
+                createdAt = now,
+                reversedTransactionId = transactionId
+            )
+            validate(reversal)
+            validateAccountCurrencies(db, reversal)
+            if (existsExternalKey(db, reversal.externalKey)) return PostingResult.Duplicate
+            val reversalId = insertTransaction(db, reversal)
+
+            db.execSQL(
+                "UPDATE transactions SET status = 'REVERSED' WHERE id = ? AND status = 'POSTED'",
+                arrayOf(transactionId)
+            )
+            db.rawQuery("SELECT changes()", null).use { c ->
+                c.moveToFirst()
+                check(c.getInt(0) == 1) { "Original transaction status changed concurrently" }
+            }
+            db.setTransactionSuccessful()
+            return PostingResult.Saved(reversalId, readDocumentNumber(db, reversalId))
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun readDocumentNumber(db: SQLiteDatabase, id: String): String = db.rawQuery(
+        "SELECT document_number FROM transactions WHERE id=?", arrayOf(id)
+    ).use { c -> check(c.moveToFirst()); c.getString(0) }
+
+    private fun existsExternalKey(db: SQLiteDatabase, key: String?): Boolean {
+        if (key.isNullOrBlank()) return false
+        db.rawQuery(
+            "SELECT id FROM transactions WHERE external_key = ? LIMIT 1",
+            arrayOf(key)
+        ).use { return it.moveToFirst() }
+    }
+
+    private fun insertTransaction(db: SQLiteDatabase, input: NewTransaction): String {
+        val id = UUID.randomUUID().toString()
+        val documentNumber = db.rawQuery("SELECT next_number FROM document_sequences WHERE id=1", null).use { c ->
+            check(c.moveToFirst()) { "عداد أرقام المستندات غير مهيأ" }
+            c.getLong(0)
+        }
+        db.execSQL("UPDATE document_sequences SET next_number=? WHERE id=1", arrayOf(documentNumber + 1))
+        val visibleNumber = "%06d".format(java.util.Locale.US, documentNumber)
+        val values = ContentValues().apply {
+            put("id", id)
+            put("document_number", visibleNumber)
+            put("external_key", input.externalKey)
+            put("transaction_type", input.type)
+            put("description", input.description)
+            put("customer_name", input.customerName)
+            put("identifier", input.identifier)
+            put("currency", input.currency.name)
+            put("created_at", input.createdAt)
+            put("status", "POSTED")
+            put("reversed_transaction_id", input.reversedTransactionId)
+        }
+        db.insertOrThrow("transactions", null, values)
+        input.postings.forEach { posting ->
+            val row = ContentValues().apply {
+                put("transaction_id", id)
+                put("account_id", posting.accountId)
+                put("debit", posting.debit)
+                put("credit", posting.credit)
+                put("currency", posting.currency.name)
+            }
+            db.insertOrThrow("journal_entries", null, row)
+        }
+        return id
+    }
+
+    private fun validateAccountCurrencies(db: SQLiteDatabase, input: NewTransaction) {
+        input.postings.map { it.accountId }.distinct().forEach { accountId ->
+            db.rawQuery(
+                "SELECT currency, active FROM accounts WHERE id = ?",
+                arrayOf(accountId)
+            ).use { c ->
+                require(c.moveToFirst()) { "الحساب غير موجود: $accountId" }
+                require(c.getInt(1) == 1) { "الحساب غير نشط: $accountId" }
+                require(c.getString(0) == input.currency.name) {
+                    "عملة الحساب لا تطابق عملة الحركة: $accountId"
+                }
+            }
+        }
+    }
+
+
+    /** Prevent spending more interface or Sham Cash balance than is available.
+     * Checked inside the same SQLite write transaction to avoid concurrent overdrafts.
+     * Reversals intentionally bypass this guard so audit corrections remain possible.
+     */
+    private fun validateProviderBalances(db: SQLiteDatabase, input: NewTransaction) {
+        if (input.type.startsWith("REVERSAL_")) return
+        val grouped = input.postings
+            .filter { (it.accountId.startsWith("INTERFACE_") && it.accountId != "INTERFACE_SUSPENSE") || it.accountId == "SHAM_FAYAD" || it.accountId == "SHAM_KHALED" }
+            .groupBy { it.accountId }
+        grouped.forEach { (accountId, rows) ->
+            val debit = rows.sumOf { it.debit }
+            val credit = rows.sumOf { it.credit }
+            if (credit <= debit) return@forEach
+            val available = db.rawQuery(
+                """SELECT a.opening_balance + COALESCE(SUM(
+                    CASE WHEN t.status IN ('POSTED','REVERSED') THEN j.debit - j.credit ELSE 0 END
+                ),0) FROM accounts a
+                LEFT JOIN journal_entries j ON j.account_id = a.id
+                LEFT JOIN transactions t ON t.id = j.transaction_id
+                WHERE a.id = ? GROUP BY a.id, a.opening_balance""".trimIndent(),
+                arrayOf(accountId)
+            ).use { c ->
+                require(c.moveToFirst()) { "الحساب غير موجود: $accountId" }
+                c.getLong(0)
+            }
+            require(available + debit - credit >= 0) {
+                "الرصيد غير كافٍ في $accountId. المتاح: $available"
+            }
+        }
+    }
+
+    private fun validate(input: NewTransaction) {
+        require(input.type.isNotBlank())
+        require(input.description.isNotBlank())
+        require(input.postings.size >= 2)
+        require(input.postings.all { it.currency == input.currency }) {
+            "Currency mismatch: exchange must be recorded separately"
+        }
+        require(input.postings.all {
+            (it.debit > 0 && it.credit == 0L) || (it.credit > 0 && it.debit == 0L)
+        }) { "Each posting must be either a debit or a credit" }
+        val debits = input.postings.sumOf { it.debit }
+        val credits = input.postings.sumOf { it.credit }
+        require(debits > 0 && debits == credits) { "Transaction is not balanced" }
+    }
+}
+
+
+========================================
+FILE: app/src/main/java/com/alarab/accounting/accounting/AccountingQueries.kt
+========================================
+package com.alarab.accounting.accounting
+
+import com.alarab.accounting.data.AlArrabDatabase
+
+data class AccountBalance(
+    val accountId: String,
+    val accountName: String,
+    val currency: CurrencyCode,
+    val balance: Long
+)
+
+data class CustomerBalance(val customerName: String, val currency: CurrencyCode, val balance: Long)
+
+data class InterfaceFundingTotal(
+    val accountId: String,
+    val currency: CurrencyCode,
+    val interfaceCredited: Long,
+    val cashPaid: Long
+)
+
+data class TransactionReportRow(
+    val timestamp: Long, val type: String, val description: String,
+    val customerName: String, val currency: CurrencyCode, val amount: Long, val status: String
+)
+
+
+data class DebtCustomerSummary(
+    val customerName: String, val phone: String, val totalDebt: Long,
+    val totalPaid: Long, val remaining: Long
+)
+data class DebtLedgerEntry(
+    val documentNumber: String, val timestamp: Long, val description: String,
+    val transactionType: String, val debit: Long, val credit: Long, val runningBalance: Long
+)
+
+data class PeriodSummary(
+    val revenueSyp: Long, val expensesSyp: Long,
+    val revenueUsd: Long, val expensesUsd: Long,
+    val transactionCount: Int
+)
+
+/** A provider interface is an active company settlement account, never the suspense account. */
+fun isProviderInterfaceAccount(accountId: String): Boolean =
+    accountId.startsWith("INTERFACE_") && accountId != "INTERFACE_SUSPENSE" && accountId != "INTERFACE_16"
+
+/** Read-only reporting queries; balances are never combined across currencies. */
+class AccountingQueries(helper: AlArrabDatabase) {
+    private val db = helper.readableDatabase
+
+    fun accountBalances(): List<AccountBalance> {
+        val result = mutableListOf<AccountBalance>()
+        db.rawQuery(
+            """
+            SELECT a.id, a.name, a.currency,
+                   a.opening_balance + COALESCE(SUM(
+                       CASE
+                           WHEN t.status IN ('POSTED','REVERSED') AND a.account_type IN ('LIABILITY','INCOME','EQUITY')
+                               THEN j.credit - j.debit
+                           WHEN t.status IN ('POSTED','REVERSED')
+                               THEN j.debit - j.credit
+                           ELSE 0
+                       END
+                   ),0) AS balance
+            FROM accounts a
+            LEFT JOIN journal_entries j ON j.account_id = a.id
+            LEFT JOIN transactions t ON t.id = j.transaction_id
+            WHERE a.active = 1
+            GROUP BY a.id, a.name, a.currency, a.opening_balance
+            ORDER BY a.name
+            """.trimIndent(), null
+        ).use { c ->
+            while (c.moveToNext()) result += AccountBalance(
+                c.getString(0), c.getString(1), CurrencyCode.valueOf(c.getString(2)), c.getLong(3)
+            )
+        }
+        return result
+    }
+
+    /** Total only provider interfaces; cash drawers and Sham Cash wallets are excluded. */
+    fun interfaceBalanceTotals(): Map<CurrencyCode, Long> {
+        val interfaces = accountBalances().filter { isProviderInterfaceAccount(it.accountId) }
+        return mapOf(
+            CurrencyCode.SYP_NEW to interfaces.filter { it.currency == CurrencyCode.SYP_NEW }.sumOf { it.balance },
+            CurrencyCode.USD to interfaces.filter { it.currency == CurrencyCode.USD }.sumOf { it.balance }
+        )
+    }
+
+    fun customerBalances(): List<CustomerBalance> {
+        val result = mutableListOf<CustomerBalance>()
+        db.rawQuery(
+            """
+            SELECT t.customer_name, j.currency, SUM(j.debit - j.credit)
+            FROM journal_entries j
+            JOIN transactions t ON t.id = j.transaction_id
+            WHERE j.account_id = 'RECEIVABLES' AND t.status IN ('POSTED','REVERSED')
+              AND t.customer_name IS NOT NULL
+            GROUP BY t.customer_name, j.currency
+            HAVING SUM(j.debit - j.credit) != 0
+            ORDER BY t.customer_name
+            """.trimIndent(), null
+        ).use { c ->
+            while (c.moveToNext()) result += CustomerBalance(
+                c.getString(0), CurrencyCode.valueOf(c.getString(1)), c.getLong(2)
+            )
+        }
+        return result
+    }
+
+    /** Dedicated debt-only customer summary; cash invoices never enter this query. */
+    fun debtCustomers(search: String = ""): List<DebtCustomerSummary> {
+        val rows = mutableListOf<DebtCustomerSummary>()
+        db.rawQuery(
+            """SELECT d.customer_name,
+                 COALESCE((SELECT x.identifier FROM transactions x WHERE x.customer_name=d.customer_name AND x.identifier IS NOT NULL AND TRIM(x.identifier)!='' ORDER BY x.created_at DESC LIMIT 1),''),
+                 SUM(CASE WHEN d.transaction_type NOT LIKE 'REVERSAL_%' AND d.transaction_type!='CUSTOMER_COLLECTION' AND d.status='POSTED' AND d.net_amount>0 THEN d.net_amount ELSE 0 END),
+                 SUM(CASE WHEN d.transaction_type='CUSTOMER_COLLECTION' AND d.status='POSTED' AND d.net_amount<0 THEN -d.net_amount ELSE 0 END),
+                 SUM(d.net_amount)
+               FROM (
+                 SELECT t.id,t.customer_name,t.transaction_type,t.status,SUM(j.debit-j.credit) AS net_amount
+                 FROM transactions t JOIN journal_entries j ON j.transaction_id=t.id
+                 WHERE j.account_id='RECEIVABLES' AND j.currency='SYP_NEW'
+                   AND t.status IN ('POSTED','REVERSED') AND t.customer_name IS NOT NULL AND TRIM(t.customer_name)!=''
+                 GROUP BY t.id,t.customer_name,t.transaction_type,t.status
+               ) d
+               GROUP BY d.customer_name HAVING SUM(d.net_amount)>0
+               ORDER BY SUM(d.net_amount) DESC,d.customer_name""", null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val name=c.getString(0)
+                if (search.isBlank() || name.contains(search,true) || c.getString(1).contains(search,true))
+                    rows += DebtCustomerSummary(name,c.getString(1),c.getLong(2),c.getLong(3),c.getLong(4))
+            }
+        }
+        return rows
+    }
+
+    /** Each receivable-affecting invoice, collection, or reversal appears separately with running balance. */
+    fun customerDebtLedger(customerName: String): List<DebtLedgerEntry> {
+        require(customerName.isNotBlank())
+        val raw= mutableListOf<DebtLedgerEntry>()
+        db.rawQuery(
+            """SELECT COALESCE(t.document_number,''),t.created_at,t.description,t.transaction_type,
+                 MAX(SUM(j.debit-j.credit),0),MAX(-SUM(j.debit-j.credit),0)
+               FROM transactions t JOIN journal_entries j ON j.transaction_id=t.id
+               WHERE t.customer_name=? AND j.account_id='RECEIVABLES' AND j.currency='SYP_NEW'
+                 AND t.status IN ('POSTED','REVERSED')
+               GROUP BY t.id,t.created_at,t.description,t.document_number,t.transaction_type
+               HAVING SUM(j.debit-j.credit)!=0
+               ORDER BY t.created_at,t.id""", arrayOf(customerName.trim())
+        ).use { c -> while(c.moveToNext()) raw += DebtLedgerEntry(c.getString(0),c.getLong(1),c.getString(2),c.getString(3),c.getLong(4),c.getLong(5),0L) }
+        var balance=0L
+        return raw.map { balance += it.debit-it.credit; it.copy(runningBalance=balance) }
+    }
+
+    fun transactionsBetween(startInclusive: Long, endExclusive: Long): List<String> {
+        require(startInclusive < endExclusive)
+        val result = mutableListOf<String>()
+        db.rawQuery(
+            "SELECT id FROM transactions WHERE created_at >= ? AND created_at < ? ORDER BY created_at",
+            arrayOf(startInclusive.toString(), endExclusive.toString())
+        ).use { c -> while (c.moveToNext()) result += c.getString(0) }
+        return result
+    }
+
+    fun interfaceFundingBetween(startInclusive: Long, endExclusive: Long): List<InterfaceFundingTotal> {
+        require(startInclusive < endExclusive)
+        val result = mutableListOf<InterfaceFundingTotal>()
+        db.rawQuery(
+            """
+            SELECT d.account_id, d.currency, SUM(d.interface_amount),
+                   SUM(d.cash_amount)
+            FROM (
+                SELECT t.id, j.account_id, j.currency, j.debit AS interface_amount,
+                       COALESCE((
+                           SELECT SUM(c.credit) FROM journal_entries c
+                           WHERE c.transaction_id = t.id AND c.account_id = 'CASH_SYP'
+                       ),0) AS cash_amount
+                FROM journal_entries j
+                JOIN transactions t ON t.id = j.transaction_id
+                WHERE t.status = 'POSTED' AND t.created_at >= ? AND t.created_at < ?
+                  AND t.transaction_type IN ('INTERFACE_TOPUP','OMNITECH_TOPUP','PREPAID_TOPUP','SHAM_WALLET_TOPUP')
+                  AND ((j.account_id LIKE 'INTERFACE_%' AND j.account_id NOT IN ('INTERFACE_SUSPENSE','INTERFACE_16')) OR j.account_id IN ('SHAM_FAYAD','SHAM_KHALED')) AND j.debit > 0
+            ) d
+            GROUP BY d.account_id, d.currency
+            ORDER BY d.account_id
+            """.trimIndent(),
+            arrayOf(startInclusive.toString(), endExclusive.toString())        ).use { c ->
+            while (c.moveToNext()) result += InterfaceFundingTotal(
+                c.getString(0), CurrencyCode.valueOf(c.getString(1)), c.getLong(2), c.getLong(3)
+            )
+        }
+        return result
+    }
+    fun transactionReportBetween(startInclusive: Long, endExclusive: Long): List<TransactionReportRow> {
+        require(startInclusive < endExclusive)
+        val result = mutableListOf<TransactionReportRow>()
+        db.rawQuery(
+            """
+            SELECT t.created_at, t.transaction_type, t.description,
+                   COALESCE(t.customer_name,''), t.currency,
+                   COALESCE(SUM(j.debit),0), t.status
+            FROM transactions t
+            LEFT JOIN journal_entries j ON j.transaction_id = t.id
+            WHERE t.created_at >= ? AND t.created_at < ? AND t.status = 'POSTED'
+            GROUP BY t.id, t.created_at, t.transaction_type, t.description,
+                     t.customer_name, t.currency, t.status
+            ORDER BY t.created_at
+            """.trimIndent(), arrayOf(startInclusive.toString(), endExclusive.toString())
+        ).use { c ->
+            while (c.moveToNext()) result += TransactionReportRow(
+                c.getLong(0), c.getString(1), c.getString(2), c.getString(3),
+                CurrencyCode.valueOf(c.getString(4)), c.getLong(5), c.getString(6)
+            )
+        }
+        return result
+    }
+
+    /** Period totals from posted journal entries; income and expenses are kept separate. */
+    fun periodSummary(startInclusive: Long, endExclusive: Long): PeriodSummary {
+        require(startInclusive < endExclusive)
+        db.rawQuery(
+            """
+            SELECT
+                COALESCE(SUM(CASE WHEN j.account_id = 'REVENUE' AND j.currency = 'SYP_NEW' THEN j.credit - j.debit ELSE 0 END),0),
+                COALESCE(SUM(CASE WHEN j.account_id = 'EXPENSES' AND j.currency = 'SYP_NEW' THEN j.debit - j.credit ELSE 0 END),0),
+                COALESCE(SUM(CASE WHEN j.account_id = 'REVENUE' AND j.currency = 'USD' THEN j.credit - j.debit ELSE 0 END),0),
+                COALESCE(SUM(CASE WHEN j.account_id = 'EXPENSES' AND j.currency = 'USD' THEN j.debit - j.credit ELSE 0 END),0),
+                COUNT(DISTINCT t.id)
+            FROM transactions t
+            LEFT JOIN journal_entries j ON j.transaction_id = t.id
+            WHERE t.status = 'POSTED' AND t.created_at >= ? AND t.created_at < ?
+            """.trimIndent(),
+            arrayOf(startInclusive.toString(), endExclusive.toString())
+        ).use { c ->
+            c.moveToFirst()
+            return PeriodSummary(c.getLong(0), c.getLong(1), c.getLong(2), c.getLong(3), c.getInt(4))
+        }
+    }
+
+}
+
+
+========================================
+FILE: app/src/main/java/com/alarab/accounting/accounting/BusinessOperations.kt
+========================================
+package com.alarab.accounting.accounting
+
+import com.alarab.accounting.data.AlArrabDatabase
+
+/** Agreed accounting operation templates. */
+class BusinessOperations(helper: AlArrabDatabase) {
+    private val engine = AccountingEngine(helper)
+
+
+    /** Record a pre-existing customer debt without incorrectly recognizing new sales revenue. */
+    fun recordManualCustomerDebt(customerName: String, phone: String, description: String, amount: Long): PostingResult {
+        require(customerName.isNotBlank() && description.isNotBlank() && amount > 0)
+        return engine.post(NewTransaction(
+            "OPENING-DEBT:${java.util.UUID.randomUUID()}", "OPENING_CUSTOMER_DEBT",
+            "رصيد دين سابق: ${description.trim()}", customerName.trim(), phone.trim().ifBlank { null },
+            CurrencyCode.SYP_NEW,
+            listOf(
+                Posting("RECEIVABLES", debit=amount, currency=CurrencyCode.SYP_NEW),
+                Posting("OPENING_EQUITY", credit=amount, currency=CurrencyCode.SYP_NEW)
+            )
+        ))
+    }
+
+    fun internetInvoice(
+        interfaceAccountId: String,
+        customerName: String,
+        landline: String,
+        interfaceCost: Long,
+        customerPrice: Long,
+        uniqueInvoiceKey: String,
+        paidInCash: Boolean = false
+    ): PostingResult {
+        require(customerName.isNotBlank() && landline.isNotBlank())
+        require(interfaceCost > 0 && customerPrice >= interfaceCost)
+        val margin = customerPrice - interfaceCost
+        val rows = mutableListOf(
+            Posting(if (paidInCash) "CASH_SYP" else "RECEIVABLES", debit = customerPrice, currency = CurrencyCode.SYP_NEW),
+            Posting(interfaceAccountId, credit = interfaceCost, currency = CurrencyCode.SYP_NEW)
+        )
+        if (margin > 0) rows += Posting("REVENUE", credit = margin, currency = CurrencyCode.SYP_NEW)
+        return engine.post(NewTransaction(
+            uniqueInvoiceKey, "INTERNET_INVOICE", "فاتورة إنترنت أرضي $landline",
+            customerName.trim(), landline.trim(), CurrencyCode.SYP_NEW, rows
+        ))
+    }
+
+    fun omnitechInvoice(
+        customerName: String,
+        customerPhone: String,
+        speed: String,
+        uniqueInvoiceKey: String,
+        paidInCash: Boolean = false
+    ): PostingResult {
+        require(customerName.isNotBlank() && customerPhone.isNotBlank())
+        val price = requireNotNull(BusinessRules.omnitechPrices[speed]) {
+            "سرعة أومنيتك غير معروفة"
+        }
+        return engine.post(NewTransaction(
+            uniqueInvoiceKey, "OMNITECH_INVOICE", "فاتورة أومنيتك السرعة $speed",
+            customerName.trim(), customerPhone.trim(), CurrencyCode.SYP_NEW,
+            listOf(
+                Posting(if (paidInCash) "CASH_SYP" else "RECEIVABLES", debit = price, currency = CurrencyCode.SYP_NEW),
+                Posting("INTERFACE_16", credit = price, currency = CurrencyCode.SYP_NEW)
+            )
+        ))
+    }
+
+    fun governmentBill(
+        interfaceAccountId: String,
+        customerName: String,
+        billingNumber: String,
+        subscriptionNumber: String,
+        billAmount: Long,
+        uniqueInvoiceKey: String,
+        paidInCash: Boolean = false
+    ): PostingResult {
+        require(billingNumber.isNotBlank() && subscriptionNumber.isNotBlank())
+        return serviceBill(
+            interfaceAccountId, customerName, "$billingNumber / $subscriptionNumber",
+            billAmount, uniqueInvoiceKey, "GOVERNMENT_BILL", paidInCash
+        )
+    }
+
+    fun higherEducationBill(
+        interfaceAccountId: String,
+        customerName: String,
+        paymentCode: String,
+        billAmount: Long,
+        uniqueInvoiceKey: String,
+        paidInCash: Boolean = false
+    ): PostingResult {
+        require(paymentCode.isNotBlank())
+        return serviceBill(
+            interfaceAccountId, customerName, paymentCode, billAmount,
+            uniqueInvoiceKey, "HIGHER_EDUCATION_BILL", paidInCash
+        )
+    }
+
+    private fun serviceBill(
+        interfaceAccountId: String,
+        customerName: String,
+        identifier: String,
+        billAmount: Long,
+        uniqueInvoiceKey: String,
+        type: String,
+        paidInCash: Boolean = false
+    ): PostingResult {
+        require(customerName.isNotBlank() && billAmount > 0)
+        val commission = BusinessRules.governmentCommission(billAmount)
+        return engine.post(NewTransaction(
+            uniqueInvoiceKey, type, "فاتورة خدمات $identifier",
+            customerName.trim(), identifier, CurrencyCode.SYP_NEW,
+            listOf(
+                Posting(if (paidInCash) "CASH_SYP" else "RECEIVABLES", debit = billAmount + commission, currency = CurrencyCode.SYP_NEW),
+                Posting(interfaceAccountId, credit = billAmount, currency = CurrencyCode.SYP_NEW),
+                Posting("REVENUE", credit = commission, currency = CurrencyCode.SYP_NEW)
+            )
+        ))
+    }
+
+    fun postpaidTelecomBill(
+        interfaceAccountId: String,
+        companyName: String,
+        customerName: String,
+        mobileNumber: String,
+        billAmount: Long,
+        uniqueInvoiceKey: String,
+        paidInCash: Boolean = false
+    ): PostingResult {
+        require(companyName == "سيريتل" || companyName == "MTN")
+        require(mobileNumber.isNotBlank() && billAmount > 0)
+        val commission = BusinessRules.postpaidCommission(billAmount)
+        return engine.post(NewTransaction(
+            uniqueInvoiceKey, "POSTPAID_TELECOM", "فاتورة مفوتر $companyName",
+            customerName.trim(), mobileNumber.trim(), CurrencyCode.SYP_NEW,
+            listOf(
+                Posting(if (paidInCash) "CASH_SYP" else "RECEIVABLES", debit = billAmount + commission, currency = CurrencyCode.SYP_NEW),
+                Posting(interfaceAccountId, credit = billAmount, currency = CurrencyCode.SYP_NEW),
+                Posting("REVENUE", credit = commission, currency = CurrencyCode.SYP_NEW)
+            )
+        ))
+    }
+
+    /** Record the actual cash paid and the actual credit received, without imposing a fixed rate. */
+    fun prepaidTelecomTopUp(
+        interfaceAccountId: String,
+        companyName: String,
+        cashPaid: Long,
+        interfaceCredit: Long,
+        uniqueReference: String
+    ): PostingResult {
+        require(companyName == "سيريتل" || companyName == "MTN")
+        require(cashPaid > 0 && interfaceCredit > 0 && uniqueReference.isNotBlank()) {
+            "أدخل المبلغ المدفوع ورصيد الواجهة المضاف بشكل صحيح"
+        }
+        val rows = mutableListOf(
+            Posting(interfaceAccountId, debit = interfaceCredit, currency = CurrencyCode.SYP_NEW),
+            Posting("CASH_SYP", credit = cashPaid, currency = CurrencyCode.SYP_NEW)
+        )
+        when {
+            cashPaid > interfaceCredit -> rows += Posting("EXPENSES", debit = cashPaid - interfaceCredit, currency = CurrencyCode.SYP_NEW)
+            interfaceCredit > cashPaid -> rows += Posting("REVENUE", credit = interfaceCredit - cashPaid, currency = CurrencyCode.SYP_NEW)
+        }
+        return engine.post(NewTransaction(
+            "PREPAID-TOPUP:$companyName:$uniqueReference", "PREPAID_TOPUP",
+            "تغذية رصيد مسبق الدفع $companyName", null, uniqueReference,
+            CurrencyCode.SYP_NEW, rows
+        ))
+    }
+
+    fun prepaidTelecomSale(
+        interfaceAccountId: String,
+        companyName: String,
+        customerName: String,
+        mobileNumber: String,
+        faceValue: Long,
+        customerPrice: Long,
+        uniqueInvoiceKey: String,
+        paidInCash: Boolean = false
+    ): PostingResult {
+        require(companyName == "سيريتل" || companyName == "MTN")
+        require(customerName.isNotBlank() && mobileNumber.isNotBlank())
+        require(faceValue > 0 && customerPrice >= faceValue)
+        val margin = customerPrice - faceValue
+        val rows = mutableListOf(
+            Posting(if (paidInCash) "CASH_SYP" else "RECEIVABLES", debit = customerPrice, currency = CurrencyCode.SYP_NEW),
+            Posting(interfaceAccountId, credit = faceValue, currency = CurrencyCode.SYP_NEW)
+        )
+        if (margin > 0) rows += Posting("REVENUE", credit = margin, currency = CurrencyCode.SYP_NEW)
+        return engine.post(NewTransaction(
+            uniqueInvoiceKey, "PREPAID_TELECOM_SALE", "بيع رصيد مسبق الدفع $companyName",
+            customerName.trim(), mobileNumber.trim(), CurrencyCode.SYP_NEW, rows
+        ))
+    }
+
+    /** Omintech 10% bonus remains on its interface ledger, not in the cash drawer. */
+    fun omnitechTopUp(cashPaid: Long, uniqueReference: String): PostingResult {
+        require(uniqueReference.isNotBlank())
+        val interfaceCredit = BusinessRules.omnitechInterfaceCredit(cashPaid)
+        val bonus = interfaceCredit - cashPaid
+        return engine.post(NewTransaction(
+            "OMNITECH-TOPUP:$uniqueReference", "OMNITECH_TOPUP",
+            "تغذية أومنيتك مع زيادة 10%", null, uniqueReference,
+            CurrencyCode.SYP_NEW,
+            listOf(
+                Posting("INTERFACE_16", debit = interfaceCredit, currency = CurrencyCode.SYP_NEW),
+                Posting("CASH_SYP", credit = cashPaid, currency = CurrencyCode.SYP_NEW),
+                Posting("OMNITECH_BONUS", credit = bonus, currency = CurrencyCode.SYP_NEW)
+            )
+        ))
+    }
+
+    /** General 1:1 top-up for providers without a special funding rule. */
+    fun interfaceTopUp(
+        interfaceAccountId: String,
+        providerName: String,
+        cashPaid: Long,
+        uniqueReference: String
+    ): PostingResult {
+        require(cashPaid > 0 && providerName.isNotBlank() && uniqueReference.isNotBlank())
+        return engine.post(NewTransaction(
+            "INTERFACE-TOPUP:$interfaceAccountId:$uniqueReference", "INTERFACE_TOPUP",
+            "تغذية واجهة $providerName", null, uniqueReference, CurrencyCode.SYP_NEW,
+            listOf(
+                Posting(interfaceAccountId, debit = cashPaid, currency = CurrencyCode.SYP_NEW),
+                Posting("CASH_SYP", credit = cashPaid, currency = CurrencyCode.SYP_NEW)
+            )
+        ))
+    }
+
+    /** Replenish either separate Sham Cash wallet from the cash drawer. */
+    fun shamCashWalletTopUp(
+        walletAccountId: String,
+        walletName: String,
+        cashPaid: Long,
+        uniqueReference: String
+    ): PostingResult {
+        require(walletAccountId == "SHAM_FAYAD" || walletAccountId == "SHAM_KHALED")
+        require(walletName.isNotBlank() && cashPaid > 0 && uniqueReference.isNotBlank())
+        return engine.post(NewTransaction(
+            "SHAM-WALLET-TOPUP:$walletAccountId:$uniqueReference", "SHAM_WALLET_TOPUP",
+            "تغذية $walletName", null, uniqueReference, CurrencyCode.SYP_NEW,
+            listOf(
+                Posting(walletAccountId, debit = cashPaid, currency = CurrencyCode.SYP_NEW),
+                Posting("CASH_SYP", credit = cashPaid, currency = CurrencyCode.SYP_NEW)
+            )
+        ))
+    }
+
+    /** Customer pays cash and the selected Sham Cash wallet is reduced by the same amount; no commission. */
+    fun shamCashTransferToCustomer(
+        walletAccountId: String,
+        walletName: String,
+        customerName: String,
+        mobileNumber: String,
+        amount: Long,
+        uniqueReference: String
+    ): PostingResult {
+        require(walletAccountId == "SHAM_FAYAD" || walletAccountId == "SHAM_KHALED")
+        require(walletName.isNotBlank() && customerName.isNotBlank())
+        require(mobileNumber.isNotBlank() && amount > 0 && uniqueReference.isNotBlank())
+        return engine.post(NewTransaction(
+            "SHAM-CASH-TRANSFER:$walletAccountId:$uniqueReference", "SHAM_CASH_TRANSFER",
+            "تحويل شام كاش إلى الزبون عبر $walletName", customerName.trim(), mobileNumber.trim(),
+            CurrencyCode.SYP_NEW,
+            listOf(
+                Posting("CASH_SYP", debit = amount, currency = CurrencyCode.SYP_NEW),
+                Posting(walletAccountId, credit = amount, currency = CurrencyCode.SYP_NEW)
+            )
+        ))
+    }
+
+
+    /** Record a cash expense as a balanced entry, reducing the cash drawer. */
+    fun recordDailyExpense(description: String, amount: Long): PostingResult {
+        require(description.isNotBlank() && amount > 0)
+        return engine.post(NewTransaction(
+            "DAILY-EXPENSE:${java.util.UUID.randomUUID()}", "DAILY_EXPENSE",
+            "مصروف: ${description.trim()}", null, null, CurrencyCode.SYP_NEW,
+            listOf(
+                Posting("EXPENSES", debit=amount, currency=CurrencyCode.SYP_NEW),
+                Posting("CASH_SYP", credit=amount, currency=CurrencyCode.SYP_NEW)
+            )
+        ))
+    }
+
+    /** Collection can be split among cash and both Sham Cash wallets. */
+    fun receiveCustomerPayment(
+        cash: Long,
+        fayadWallet: Long,
+        khaledWallet: Long,
+        customerName: String,
+        reference: String
+    ): PostingResult {
+        require(cash >= 0 && fayadWallet >= 0 && khaledWallet >= 0)
+        val total = cash + fayadWallet + khaledWallet
+        require(total > 0 && customerName.isNotBlank() && reference.isNotBlank())
+        val normalizedCustomer = customerName.trim()
+        val rows = mutableListOf<Posting>()
+        if (cash > 0) rows += Posting("CASH_SYP", debit = cash, currency = CurrencyCode.SYP_NEW)
+        if (fayadWallet > 0) rows += Posting("SHAM_FAYAD", debit = fayadWallet, currency = CurrencyCode.SYP_NEW)
+        if (khaledWallet > 0) rows += Posting("SHAM_KHALED", debit = khaledWallet, currency = CurrencyCode.SYP_NEW)
+        rows += Posting("RECEIVABLES", credit = total, currency = CurrencyCode.SYP_NEW)
+        val input = NewTransaction(
+            "COLLECTION:$reference", "CUSTOMER_COLLECTION", "تحصيل من الزبون",
+            normalizedCustomer, reference.trim(), CurrencyCode.SYP_NEW, rows
+        )
+        return engine.postCustomerCollection(input, normalizedCustomer, total)
+    }
+}
+
+
+========================================
+FILE: app/src/main/java/com/alarab/accounting/accounting/BusinessRules.kt
+========================================
+package com.alarab.accounting.accounting
+
+data class InternetTariff(val speed: String, val interfaceCost: Long, val customerPrice: Long)
+
+object BusinessRules {
+    val internetCompanies = listOf(
+        "آي نت", "لاينت", "تكامل", "ليزر", "هايبر", "الكم", "هاي فاي", "رن نت",
+        "بطاقات", "يارا", "دنيا", "ليما", "زاد", "أمنية", "الجمعية السورية", "فيو"
+    )
+
+    val additionalInternetCompanies = listOf("سوا", "سما", "ويف", "برونت")
+
+    /** All 20 ordinary internet providers use the same tariff; Omintech is separate. */
+    val allInternetCompanies = internetCompanies + additionalInternetCompanies
+
+    val internetTariffs = listOf(
+        InternetTariff("1", 185, 220),
+        InternetTariff("2", 240, 290),
+        InternetTariff("4", 380, 450),
+        InternetTariff("8", 640, 750)
+    )
+
+    val omnitechPrices = mapOf(
+        "1" to 800L, "2" to 1350L, "3" to 1850L,
+        "4" to 2250L, "5" to 2550L
+    )
+
+    fun omnitechInterfaceCredit(cashPaid: Long): Long {
+        require(cashPaid > 0)
+        return cashPaid + cashPaid / 10
+    }
+
+    fun governmentCommission(billAmount: Long): Long {
+        require(billAmount > 0)
+        return (billAmount * 5 + 50) / 100
+    }
+
+    fun postpaidCommission(billAmount: Long): Long {
+        require(billAmount > 0)
+        return (billAmount + 5) / 10
+    }
+}
+
+
+========================================
+FILE: app/src/main/java/com/alarab/accounting/accounting/DailyReconciliation.kt
+========================================
+package com.alarab.accounting.accounting
+
+import android.content.ContentValues
+import com.alarab.accounting.data.AlArrabDatabase
+import java.util.UUID
+
+data class ReconciliationLine(
+    val accountId: String,
+    val accountName: String,
+    val currency: CurrencyCode,
+    val expected: Long,
+    val actual: Long,
+    val difference: Long
+)
+
+data class ReconciliationResult(val sessionId: String, val dateKey: String, val lines: List<ReconciliationLine>) {
+    val matchedCount: Int get() = lines.count { it.difference == 0L }
+    val mismatchCount: Int get() = lines.count { it.difference != 0L }
+}
+
+/** Stores counted-vs-ledger snapshots; interface adjustments require a separate explicit, balanced journal posting. */
+class DailyReconciliation(private val helper: AlArrabDatabase) {
+    fun save(dateKey: String, actualBalances: Map<String, Long>, note: String = ""): ReconciliationResult {
+        require(dateKey.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) { "تاريخ المطابقة غير صالح" }
+        require(actualBalances.isNotEmpty() && actualBalances.values.all { it >= 0 })
+        val db = helper.writableDatabase
+        val sessionId = UUID.randomUUID().toString()
+        val lines = mutableListOf<ReconciliationLine>()
+        db.beginTransaction()
+        try {
+            val expected = mutableListOf<AccountBalance>()
+            db.rawQuery(
+                """SELECT a.id, a.name, a.currency, a.opening_balance + COALESCE(SUM(
+                    CASE WHEN t.status IN ('POSTED','REVERSED') THEN j.debit - j.credit ELSE 0 END
+                ),0) AS balance
+                FROM accounts a LEFT JOIN journal_entries j ON j.account_id = a.id
+                LEFT JOIN transactions t ON t.id = j.transaction_id
+                WHERE a.active = 1 AND (a.id IN ('CASH_SYP','SHAM_FAYAD','SHAM_KHALED') OR (a.id LIKE 'INTERFACE_%' AND a.id <> 'INTERFACE_SUSPENSE'))
+                GROUP BY a.id, a.name, a.currency, a.opening_balance ORDER BY a.name""".trimIndent(), null
+            ).use { c ->
+                while (c.moveToNext()) expected += AccountBalance(c.getString(0), c.getString(1), CurrencyCode.valueOf(c.getString(2)), c.getLong(3))
+            }
+            require(actualBalances.keys.containsAll(expected.map { it.accountId })) { "أدخل الرصيد الفعلي لكل الصندوق والواجهات والمحافظ قبل الحفظ" }
+            db.insertOrThrow("reconciliation_sessions", null, ContentValues().apply {
+                put("id", sessionId); put("date_key", dateKey); put("created_at", System.currentTimeMillis()); put("note", note)
+            })
+            expected.forEach { account ->
+                val actual = actualBalances.getValue(account.accountId)
+                val difference = actual - account.balance
+                db.insertOrThrow("reconciliation_lines", null, ContentValues().apply {
+                    put("session_id", sessionId); put("account_id", account.accountId)
+                    put("expected_balance", account.balance); put("actual_balance", actual); put("difference", difference)
+                    put("currency", account.currency.name)
+                })
+                lines += ReconciliationLine(account.accountId, account.accountName, account.currency, account.balance, actual, difference)
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        return ReconciliationResult(sessionId, dateKey, lines)
+    }
+
+
+    /** Post a reviewed interface balance correction as a balanced, auditable journal entry. */
+    fun adjustInterfaceBalance(accountId: String, actualBalance: Long, reason: String, reference: String): PostingResult {
+        require(isProviderInterfaceAccount(accountId)) { "يمكن تسوية حسابات الواجهات الفعلية فقط من هذه الصفحة" }
+        require(actualBalance >= 0) { "الرصيد لا يمكن أن يكون سالباً" }
+        require(reason.isNotBlank() && reference.isNotBlank()) { "أدخل سبب التسوية ومرجعها" }
+        val current = AccountingQueries(helper).accountBalances().firstOrNull { it.accountId == accountId }
+            ?: error("حساب الواجهة غير موجود أو غير نشط")
+        require(current.currency == CurrencyCode.SYP_NEW) { "عملة الواجهة غير مدعومة للتسوية" }
+        val delta = actualBalance - current.balance
+        require(delta != 0L) { "الرصيد الفعلي يطابق الرصيد الدفتري، لا توجد تسوية" }
+        val rows = if (delta > 0) listOf(
+            Posting(accountId, debit = delta, currency = current.currency),
+            Posting("INTERFACE_SUSPENSE", credit = delta, currency = current.currency)
+        ) else listOf(
+            Posting("INTERFACE_SUSPENSE", debit = -delta, currency = current.currency),
+            Posting(accountId, credit = -delta, currency = current.currency)
+        )
+        return AccountingEngine(helper).post(NewTransaction(
+            externalKey = "INTERFACE-ADJUST:$accountId:${reference.trim()}",
+            type = "INTERFACE_BALANCE_ADJUSTMENT",
+            description = "تسوية رصيد ${current.accountName}: $reason",
+            customerName = null, identifier = reference.trim(), currency = current.currency, postings = rows
+        ))
+    }
+
+    fun latest(): ReconciliationResult? {
+        val db = helper.readableDatabase
+        var sessionId: String? = null
+        var dateKey = ""
+        db.rawQuery("SELECT id, date_key FROM reconciliation_sessions ORDER BY created_at DESC LIMIT 1", null).use { c ->
+            if (c.moveToFirst()) { sessionId = c.getString(0); dateKey = c.getString(1) }
+        }
+        val id = sessionId ?: return null
+        val lines = mutableListOf<ReconciliationLine>()
+        db.rawQuery(
+            """SELECT l.account_id, a.name, l.currency, l.expected_balance, l.actual_balance, l.difference
+            FROM reconciliation_lines l JOIN accounts a ON a.id = l.account_id
+            WHERE l.session_id = ? ORDER BY a.name""".trimIndent(), arrayOf(id)
+        ).use { c -> while (c.moveToNext()) lines += ReconciliationLine(
+            c.getString(0), c.getString(1), CurrencyCode.valueOf(c.getString(2)), c.getLong(3), c.getLong(4), c.getLong(5)
+        ) }
+        return ReconciliationResult(id, dateKey, lines)
+    }
+}
+
+
+========================================
+FILE: app/src/main/java/com/alarab/accounting/data/AlArrabDatabase.kt
+========================================
+package com.alarab.accounting.data
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+
+/** Local SQLite database. Financial amounts are stored as whole integer units. */
+class AlArrabDatabase(context: Context) :
+    SQLiteOpenHelper(context, "alarrab_accounting_v2.db", null, 6) {
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.setForeignKeyConstraintsEnabled(true)
+    }
+
+    /**
+     * Also seed missing chart-of-account rows when opening an existing v4 database.
+     * CONFLICT_IGNORE preserves every existing account and its balances.
+     */
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        db.beginTransaction()
+        try {
+            seedMissingAccounts(db)
+            db.execSQL("UPDATE accounts SET active = 0 WHERE currency = 'USD'")
+            createReconciliationTables(db)
+            createDocumentSequence(db)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    override fun onCreate(db: SQLiteDatabase) {
+        createSchema(db)
+        seedAccounts(db)
+        createReconciliationTables(db)
+        createDocumentSequence(db)
+    }
+
+    private fun createDocumentSequence(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS document_sequences (id INTEGER PRIMARY KEY CHECK(id=1), next_number INTEGER NOT NULL)")
+        db.execSQL("INSERT OR IGNORE INTO document_sequences(id,next_number) VALUES(1,1)")
+        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_document_number ON transactions(document_number)")
+    }
+
+    private fun createSchema(db: SQLiteDatabase) {
+        db.execSQL("""
+            CREATE TABLE accounts (
+                id TEXT PRIMARY KEY NOT NULL,
+                name TEXT NOT NULL,
+                account_type TEXT NOT NULL,
+                currency TEXT NOT NULL CHECK(currency IN ('SYP_NEW','USD')),
+                opening_balance INTEGER NOT NULL DEFAULT 0,
+                active INTEGER NOT NULL DEFAULT 1
+            )
+        """.trimIndent())
+        db.execSQL("""
+            CREATE TABLE transactions (
+                id TEXT PRIMARY KEY NOT NULL,
+                external_key TEXT UNIQUE,
+                transaction_type TEXT NOT NULL,
+                description TEXT NOT NULL,
+                customer_name TEXT,
+                identifier TEXT,
+                currency TEXT NOT NULL CHECK(currency IN ('SYP_NEW','USD')),
+                created_at INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'POSTED',
+                reversed_transaction_id TEXT,
+                document_number TEXT UNIQUE,
+                FOREIGN KEY(reversed_transaction_id) REFERENCES transactions(id)
+            )
+        """.trimIndent())
+        db.execSQL("""
+            CREATE TABLE journal_entries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                transaction_id TEXT NOT NULL,
+                account_id TEXT NOT NULL,
+                debit INTEGER NOT NULL DEFAULT 0 CHECK(debit >= 0),
+                credit INTEGER NOT NULL DEFAULT 0 CHECK(credit >= 0),
+                currency TEXT NOT NULL CHECK(currency IN ('SYP_NEW','USD')),
+                FOREIGN KEY(transaction_id) REFERENCES transactions(id),
+                FOREIGN KEY(account_id) REFERENCES accounts(id),
+                CHECK((debit = 0 AND credit > 0) OR (credit = 0 AND debit > 0))
+            )
+        """.trimIndent())
+        db.execSQL("CREATE INDEX idx_transactions_date ON transactions(created_at)")
+        db.execSQL("CREATE INDEX idx_transactions_customer ON transactions(customer_name)")
+        db.execSQL("CREATE INDEX idx_entries_account ON journal_entries(account_id)")
+        db.execSQL("CREATE INDEX idx_entries_transaction ON journal_entries(transaction_id)")
+    }
+
+
+    private fun createReconciliationTables(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE IF NOT EXISTS reconciliation_sessions (
+            id TEXT PRIMARY KEY NOT NULL, date_key TEXT NOT NULL, created_at INTEGER NOT NULL, note TEXT NOT NULL DEFAULT ''
+        )""".trimIndent())
+        db.execSQL("""CREATE TABLE IF NOT EXISTS reconciliation_lines (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, account_id TEXT NOT NULL,
+            expected_balance INTEGER NOT NULL, actual_balance INTEGER NOT NULL, difference INTEGER NOT NULL,
+            currency TEXT NOT NULL CHECK(currency IN ('SYP_NEW','USD')),
+            FOREIGN KEY(session_id) REFERENCES reconciliation_sessions(id),
+            FOREIGN KEY(account_id) REFERENCES accounts(id)
+        )""".trimIndent())
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_reconciliation_date ON reconciliation_sessions(created_at)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_reconciliation_lines_session ON reconciliation_lines(session_id)")
+    }
+
+    private fun accountSeeds(): List<AccountSeed> {
+        val base = listOf(
+            AccountSeed("CASH_SYP", "الصندوق النقدي", "ASSET", "SYP_NEW"),
+            AccountSeed("SHAM_FAYAD", "شام كاش فياض", "ASSET", "SYP_NEW"),
+            AccountSeed("SHAM_KHALED", "شام كاش خالد", "ASSET", "SYP_NEW"),
+            AccountSeed("RECEIVABLES", "ذمم الزبائن", "ASSET", "SYP_NEW"),
+            AccountSeed("OPENING_EQUITY", "أرصدة افتتاحية للذمم", "EQUITY", "SYP_NEW"),
+            AccountSeed("PAYABLES", "ذمم الشركات", "LIABILITY", "SYP_NEW"),
+            AccountSeed("REVENUE", "إيرادات وعمولات", "INCOME", "SYP_NEW"),
+            AccountSeed("EXPENSES", "مصروفات وعمولات تغذية", "EXPENSE", "SYP_NEW"),
+            AccountSeed("INTERFACE_SUSPENSE", "فروقات تسوية معلقة للواجهات", "LIABILITY", "SYP_NEW"),
+            AccountSeed("OMNITECH_BONUS", "رصيد مكافأة أومنيتك", "LIABILITY", "SYP_NEW"),
+                        AccountSeed("INTERFACE_ELECTRICITY", "واجهة فواتير الكهرباء", "ASSET", "SYP_NEW"),
+            AccountSeed("INTERFACE_WATER", "واجهة فواتير المياه", "ASSET", "SYP_NEW"),
+            AccountSeed("INTERFACE_HIGHER_EDU", "واجهة التعليم العالي", "ASSET", "SYP_NEW")
+        )
+        val providers = listOf(
+            "آي نت", "لاينت", "تكامل", "ليزر", "هايبر", "الكم", "هاي فاي", "رن نت",
+            "بطاقات", "يارا", "دنيا", "ليما", "زاد", "أمنية", "الجمعية السورية", "فيو",
+            "أومنيتك", "سيريتل", "MTN", "سوا", "سما", "ويف", "برونت"
+        )
+        return base + providers.mapIndexed { index, name ->
+            AccountSeed("INTERFACE_$index", "واجهة $name", "ASSET", "SYP_NEW")
+        }
+    }
+
+    private fun seedAccounts(db: SQLiteDatabase) {
+        accountSeeds().forEach { account ->
+            val values = ContentValues().apply {
+                put("id", account.id)
+                put("name", account.name)
+                put("account_type", account.type)
+                put("currency", account.currency)
+                put("opening_balance", 0)
+            }
+            db.insertOrThrow("accounts", null, values)
+        }
+    }
+
+    private fun seedMissingAccounts(db: SQLiteDatabase) {
+        accountSeeds().forEach { account ->
+            val values = ContentValues().apply {
+                put("id", account.id)
+                put("name", account.name)
+                put("account_type", account.type)
+                put("currency", account.currency)
+                put("opening_balance", 0)
+            }
+            db.insertWithOnConflict("accounts", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+        }
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            val values = ContentValues().apply {
+                put("id", "OMNITECH_BONUS")
+                put("name", "رصيد مكافأة أومنيتك")
+                put("account_type", "LIABILITY")
+                put("currency", "SYP_NEW")
+                put("opening_balance", 0)
+            }
+            db.insertWithOnConflict("accounts", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_entries_transaction ON journal_entries(transaction_id)")
+        }
+        if (oldVersion < 3) {
+            seedMissingAccounts(db)
+        }
+        if (oldVersion < 4) {
+            seedMissingAccounts(db)
+        }
+        if (oldVersion < 5) {
+            seedMissingAccounts(db)
+        }
+        if (oldVersion < 6) {
+            db.execSQL("ALTER TABLE transactions ADD COLUMN document_number TEXT")
+            db.execSQL("CREATE TABLE IF NOT EXISTS document_sequences (id INTEGER PRIMARY KEY CHECK(id=1), next_number INTEGER NOT NULL)")
+            var next = 1L
+            db.rawQuery("SELECT id FROM transactions ORDER BY created_at,id", null).use { c ->
+                while (c.moveToNext()) {
+                    val number = "AR-%06d".format(java.util.Locale.US, next++)
+                    db.execSQL("UPDATE transactions SET document_number=? WHERE id=?", arrayOf(number, c.getString(0)))
+                }
+            }
+            db.execSQL("INSERT OR REPLACE INTO document_sequences(id,next_number) VALUES(1,?)", arrayOf(next))
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_document_number ON transactions(document_number)")
+        }
+        if (newVersion > 6) throw IllegalStateException("Missing database migration: $oldVersion -> $newVersion")
+    }
+
+    private data class AccountSeed(
+        val id: String, val name: String, val type: String, val currency: String
+    )
+}
+
+
+========================================
+FILE: app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+========================================
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background" />
+    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+</adaptive-icon>
+
+
+========================================
+FILE: app/src/main/res/values/ic_launcher_background.xml
+========================================
+<?xml version="1.0" encoding="utf-8"?>
+<resources><color name="ic_launcher_background">#071735</color></resources>
+
+
+========================================
+FILE: build.gradle.kts
+========================================
+plugins {
+    id("com.android.application") version "8.7.3" apply false
+    id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+    id("org.jetbrains.kotlin.plugin.compose") version "2.0.21" apply false
+}
+
+
+========================================
+FILE: settings.gradle.kts
+========================================
+pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
+rootProject.name = "AlArrabV2"
+include(":app")
+
