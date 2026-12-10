@@ -1,4 +1,5 @@
-name: Build and Sign AlArrab APK
+
+name: Build and Sign AlArrab 2.4.0
 
 on:
   workflow_dispatch:
@@ -6,97 +7,120 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: alarrab-2.4.0-release
+  cancel-in-progress: false
+
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Extract and validate improved source
-        shell: bash
-        run: |
-          set -euo pipefail
-          ZIP='AlArrab-source-2.2.1-accounting-reviewed.zip'
-          test -f "$ZIP"
-          unzip -t "$ZIP"
-          mkdir -p source
-          unzip -q "$ZIP" -d source
-
-          SETTINGS=$(find source -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)
-          test -n "$SETTINGS"
-          PROJECT_DIR=$(dirname "$SETTINGS")
-          test -d "$PROJECT_DIR/app"
-
-          MAIN=$(find "$PROJECT_DIR/app/src/main" -type f -name MainActivity.kt -print -quit)
-          DB=$(find "$PROJECT_DIR/app/src/main" -type f -name AlArrabDatabase.kt -print -quit)
-          test -n "$MAIN"
-          test -n "$DB"
-
-          python3 - "$MAIN" "$DB" <<'PY'
-          import pathlib
-          import sys
-          main = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-          db = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
-          checks = [
-              ("real XLSX writer", "java.util.zip.ZipOutputStream" in main and ".xlsx" in main),
-              ("Arabic RTL PDF layout", "StaticLayout.Builder.obtain" in main and "TextDirectionHeuristics.RTL" in main),
-              ("reconciliation screen", "private fun ReconciliationScreen" in main),
-              ("Omnitech account", "أومنيتك" in main and "OMNITECH_BONUS" in db),
-              ("Sham Cash wallets", "SHAM_FAYAD" in db and "SHAM_KHALED" in db),
-          ]
-          failed = [name for name, ok in checks if not ok]
-          for name, ok in checks:
-              print(("PASS " if ok else "FAIL ") + name)
-          if failed:
-              raise SystemExit("Source validation failed: " + ", ".join(failed))
-          PY
-
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
       - name: Set up Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "17"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.9"
+          java-version: '17'
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Configure JVM 17
+      - name: Install Android SDK
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses || true
+          sdkmanager \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "platform-tools"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Extract AlArrab 2.4.0 Source
         shell: bash
         run: |
-          cat > "$GITHUB_WORKSPACE/force-jvm17.init.gradle" <<'EOF'
-          allprojects {
-              afterEvaluate { project ->
-                  def androidExt = project.extensions.findByName("android")
-                  if (androidExt != null) {
-                      androidExt.compileOptions.sourceCompatibility = JavaVersion.VERSION_17
-                      androidExt.compileOptions.targetCompatibility = JavaVersion.VERSION_17
-                  }
-                  tasks.configureEach { task ->
-                      if (task.name.toLowerCase().contains("kotlin") && task.hasProperty("kotlinOptions")) {
-                          task.kotlinOptions.jvmTarget = "17"
-                      }
-                  }
+          set -euo pipefail
+
+          PACKAGE=".github/workflows/AlArrab-2.4.0-build-package-reviewed.zip"
+
+          test -s "$PACKAGE"
+          unzip -tq "$PACKAGE"
+
+          mkdir -p package-files build-source
+          unzip -oq "$PACKAGE" -d package-files
+
+          PROJECT_DIR=""
+
+          while IFS= read -r -d '' SOURCE; do
+            echo "Checking: $SOURCE"
+            unzip -tq "$SOURCE"
+
+            DEST="build-source/candidate-$(date +%s%N)"
+            mkdir -p "$DEST"
+            unzip -oq "$SOURCE" -d "$DEST"
+
+            while IFS= read -r -d '' SETTINGS; do
+              ROOT="$(dirname "$SETTINGS")"
+
+              if [ -f "$ROOT/app/build.gradle.kts" ]; then
+                PROJECT_DIR="$ROOT"
+                break 2
+              fi
+            done < <(
+              find "$DEST" -type f \
+                -name "settings.gradle.kts" -print0
+            )
+          done < <(
+            find package-files -type f -iname "*.zip" -print0
+          )
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: Android project not found."
+            find build-source -maxdepth 6 -type f | head -200
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Found project: $PROJECT_DIR"
+
+      - name: Configure JVM 17
+        run: |
+          set -euo pipefail
+
+          cat > "$GITHUB_WORKSPACE/jvm17.init.gradle" <<'EOF'
+          gradle.projectsEvaluated {
+            allprojects {
+              tasks.withType(org.gradle.api.tasks.compile.JavaCompile).configureEach {
+                sourceCompatibility = '17'
+                targetCompatibility = '17'
               }
+
+              tasks.configureEach { task ->
+                if (task.class.name.contains('KotlinCompile')) {
+                  task.kotlinOptions.jvmTarget = '17'
+                }
+              }
+            }
           }
           EOF
 
-      - name: Build release APK
+      - name: Build Release APK
         run: |
-          gradle --no-daemon \
-            --init-script "$GITHUB_WORKSPACE/force-jvm17.init.gradle" \
-            -p "$PROJECT_DIR" \
-            :app:assembleRelease
+          set -euo pipefail
 
-      - name: Sign and verify APK
+          gradle --no-daemon \
+            --init-script "$GITHUB_WORKSPACE/jvm17.init.gradle" \
+            -p "$PROJECT_DIR" \
+            clean :app:assembleRelease
+
+      - name: Sign and Verify APK
         env:
           ALARRAB_KEYSTORE_BASE64: ${{ secrets.ALARRAB_KEYSTORE_BASE64 }}
           ALARRAB_KEYSTORE_PASSWORD: ${{ secrets.ALARRAB_KEYSTORE_PASSWORD }}
@@ -105,29 +129,57 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           test -n "$ALARRAB_KEYSTORE_BASE64"
           test -n "$ALARRAB_KEYSTORE_PASSWORD"
           test -n "$ALARRAB_KEY_ALIAS"
           test -n "$ALARRAB_KEY_PASSWORD"
-          printf '%s' "$ALARRAB_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/alarrab.jks"
-          APK=$(find "$PROJECT_DIR/app/build/outputs/apk/release" -type f -name '*.apk' -print -quit)
+
+          printf '%s' "$ALARRAB_KEYSTORE_BASE64" \
+            | base64 --decode > "$RUNNER_TEMP/alarrab.jks"
+
+          keytool -list \
+            -keystore "$RUNNER_TEMP/alarrab.jks" \
+            -storepass "$ALARRAB_KEYSTORE_PASSWORD" >/dev/null
+
+          APK=""
+
+          while IFS= read -r FILE; do
+            APK="$FILE"
+            break
+          done < <(
+            find "$PROJECT_DIR/app/build/outputs/apk/release" \
+              -type f -name "*.apk" -print
+          )
+
           test -n "$APK"
-          BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+
           mkdir -p output
-          "$BUILD_TOOLS/zipalign" -f -v 4 "$APK" output/alarrab-aligned.apk
+
+          "$BUILD_TOOLS/zipalign" -f -v 4 \
+            "$APK" output/AlArrab-aligned.apk
+
           "$BUILD_TOOLS/apksigner" sign \
             --ks "$RUNNER_TEMP/alarrab.jks" \
             --ks-key-alias "$ALARRAB_KEY_ALIAS" \
             --ks-pass env:ALARRAB_KEYSTORE_PASSWORD \
             --key-pass env:ALARRAB_KEY_PASSWORD \
-            --out output/AlArrab-release-signed.apk \
-            output/alarrab-aligned.apk
-          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs output/AlArrab-release-signed.apk
+            --out output/AlArrab-2.4.0-release-signed.apk \
+            output/AlArrab-aligned.apk
 
-      - name: Upload signed APK
+          "$BUILD_TOOLS/apksigner" verify \
+            --verbose --print-certs \
+            output/AlArrab-2.4.0-release-signed.apk
+
+          test -s output/AlArrab-2.4.0-release-signed.apk
+          ls -lh output/AlArrab-2.4.0-release-signed.apk
+
+      - name: Upload Signed APK
         uses: actions/upload-artifact@v4
         with:
-          name: AlArrab-release-signed-apk
-          path: output/AlArrab-release-signed.apk
+          name: AlArrab-2.4.0-release-signed-apk
+          path: output/AlArrab-2.4.0-release-signed.apk
           if-no-files-found: error
           retention-days: 30
