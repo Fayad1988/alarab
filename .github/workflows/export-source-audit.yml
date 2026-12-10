@@ -1,0 +1,101 @@
+name: Export AlArrab Source Audit
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+
+      - name: Extract and inspect source
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PACKAGE=".github/workflows/AlArrab-2.4.0-build-package-reviewed.zip"
+          test -s "$PACKAGE"
+          unzip -tq "$PACKAGE"
+
+          mkdir -p package-files extracted
+          unzip -oq "$PACKAGE" -d package-files
+
+          PROJECT_DIR=""
+
+          while IFS= read -r -d '' ZIP; do
+            DEST="extracted/source-$(date +%s%N)"
+            mkdir -p "$DEST"
+            unzip -oq "$ZIP" -d "$DEST"
+
+            while IFS= read -r -d '' SETTINGS; do
+              ROOT="$(dirname "$SETTINGS")"
+              if [ -f "$ROOT/app/build.gradle.kts" ]; then
+                PROJECT_DIR="$ROOT"
+                break 2
+              fi
+            done < <(find "$DEST" -type f -name settings.gradle.kts -print0)
+          done < <(find package-files -type f -iname '*.zip' -print0)
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: Android project not found."
+            find extracted -maxdepth 5 -type f | head -200
+            exit 1
+          fi
+
+          echo "Found project: $PROJECT_DIR"
+
+          mkdir -p docs/source-audit
+          REPORT="docs/source-audit/AlArrab-2.4.0-source-audit.txt"
+
+          {
+            echo "AL ARRAB 2.4.0 SOURCE AUDIT"
+            echo "Project: $PROJECT_DIR"
+            echo "========================================"
+
+            while IFS= read -r -d '' FILE; do
+              REL="${FILE#"$PROJECT_DIR"/}"
+              echo
+              echo "========================================"
+              echo "FILE: $REL"
+              echo "========================================"
+              cat "$FILE"
+              echo
+            done < <(
+              find "$PROJECT_DIR" -type f \
+                \( -name '*.kt' \
+                -o -name '*.xml' \
+                -o -name '*.gradle.kts' \
+                -o -name 'libs.versions.toml' \
+                -o -name 'AndroidManifest.xml' \) \
+                ! -path '*/build/*' \
+                ! -path '*/.gradle/*' \
+                -print0 | sort -z
+            )
+          } > "$REPORT"
+
+          test -s "$REPORT"
+          wc -l "$REPORT"
+          ls -lh "$REPORT"
+
+      - name: Save audit report in repository
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/source-audit/AlArrab-2.4.0-source-audit.txt
+
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "Add AlArrab 2.4.0 source audit"
+            git push
+          fi
