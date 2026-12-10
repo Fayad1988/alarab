@@ -1,0 +1,40 @@
+
+name: Prepare AlArrab Source
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify source package
+        run: |
+          set -e
+          ZIP=".github/workflows/AlArrab-2.4.0-build-package-reviewed.zip"
+          test -f "$ZIP"
+          mkdir -p extracted
+          unzip -q "$ZIP" -d extracted
+
+      - name: Locate Android project
+        run: |
+          set -e
+          find extracted -name settings.gradle.kts -o -name settings.gradle
+          find extracted -name MainActivity.kt
+          find extracted -name AlArrabDatabase.kt
+
+      - name: Upload extracted source
+        uses: actions/upload-artifact@v4
+        with:
+          name: AlArrab-extracted-source
+          path: extracted/
+          if-no-files-found: error
+          retention-days: 7
