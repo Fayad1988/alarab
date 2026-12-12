@@ -53,7 +53,6 @@ jobs:
 
           if [ ! -s "$PACKAGE" ]; then
             echo "ERROR: Source package not found: $PACKAGE"
-            echo "Available ZIP files:"
             find .github/workflows -maxdepth 1 -type f -iname "*.zip" -print
             exit 1
           fi
@@ -111,13 +110,52 @@ jobs:
 
           if [ -z "$PROJECT_DIR" ]; then
             echo "ERROR: Android project not found."
-            echo "Extracted files:"
             find package-files build-source -maxdepth 7 -type f | head -250
             exit 1
           fi
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Found project: $PROJECT_DIR"
+
+      - name: Patch Compose NavigationBar receiver
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          import re
+
+          project = Path(os.environ["PROJECT_DIR"])
+          source = project / "app/src/main/java/com/alarab/accounting/MainActivity.kt"
+
+          if not source.is_file():
+              raise SystemExit(f"MainActivity.kt not found: {source}")
+
+          code = source.read_text(encoding="utf-8")
+
+          if "this.NavigationBarItem(" in code:
+              print("NavigationBar receiver is already patched.")
+          else:
+              code, count = re.subn(
+                  r"(?m)^(\s*)NavigationBarItem\(",
+                  r"\1this.NavigationBarItem(",
+                  code
+              )
+
+              if count != 1:
+                  raise SystemExit(
+                      f"Expected exactly one NavigationBarItem call, found {count}"
+                  )
+
+              source.write_text(code, encoding="utf-8")
+              print("NavigationBar receiver patched successfully.")
+
+          PY
+
+          grep -n "this.NavigationBarItem" \
+            "$PROJECT_DIR/app/src/main/java/com/alarab/accounting/MainActivity.kt"
 
       - name: Configure JVM 17
         shell: bash
