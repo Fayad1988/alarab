@@ -88,56 +88,56 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 - <<'PY'
+          python3 - <<'PYCODE'
           from pathlib import Path
           import os
 
           source = Path(os.environ["PROJECT_DIR"]) / "app/src/main/java/com/alarab/accounting/MainActivity.kt"
-          code = source.read_text(encoding="utf-8")
-          old = """                    listOf("الرئيسية", "العمليات", "الأرصدة", "مطابقة", "التقارير", "الديون", "النسخ الاحتياطي").forEachIndexed { i, label ->
-                        val icon = when (i) { 0 -> Icons.Default.Home; 1 -> Icons.Default.ReceiptLong; 2 -> Icons.Default.AccountBalance; 3 -> Icons.Default.SyncAlt; 4 -> Icons.Default.Assessment; 5 -> Icons.Default.Assessment; else -> Icons.Default.Cloud }
-                        NavigationBarItem(
-                            selected = selected == label,
-                            onClick = { selected = label },
-                            icon = { Icon(icon, contentDescription = label) },
-                            label = { Text(label, fontWeight = if (selected == label) FontWeight.Bold else FontWeight.Medium) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = Color(0xFF101B2D),
-                                selectedTextColor = Color(0xFFE2B65C),
-                                indicatorColor = Color(0xFFE2B65C),
-                                unselectedIconColor = Color(0xFFB7C5D8),
-                                unselectedTextColor = Color(0xFFB7C5D8)
-                            )
-                        )
-                    }"""
+          lines = source.read_text(encoding="utf-8").splitlines(keepends=True)
+          starts = [i for i, line in enumerate(lines) if ".forEachIndexed { i, label ->" in line and '"الرئيسية"' in line]
+          if len(starts) != 1:
+              raise SystemExit(f"Expected one bottom navigation loop; found {len(starts)}")
+
+          start = starts[0]
+          depth = 0
+          end = None
+          for i in range(start, len(lines)):
+              # This loop body contains Kotlin lambdas but no brace characters in string literals.
+              depth += lines[i].count("{") - lines[i].count("}")
+              if i > start and depth == 0:
+                  end = i
+                  break
+          if end is None:
+              raise SystemExit("Could not find the end of the bottom navigation loop")
+
+          indent = lines[start][:len(lines[start]) - len(lines[start].lstrip())]
           labels = [
               ("الرئيسية", "Home"), ("العمليات", "ReceiptLong"),
               ("الأرصدة", "AccountBalance"), ("مطابقة", "SyncAlt"),
               ("التقارير", "Assessment"), ("الديون", "Assessment"),
               ("النسخ الاحتياطي", "Cloud")
           ]
-          parts = []
+          replacement = []
           for label, icon in labels:
-              parts.append("""                    NavigationBarItem(
-                        selected = selected == "LABEL",
-                        onClick = { selected = "LABEL" },
-                        icon = { Icon(Icons.Default.ICON, contentDescription = "LABEL") },
-                        label = { Text("LABEL", fontWeight = if (selected == "LABEL") FontWeight.Bold else FontWeight.Medium) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = Color(0xFF101B2D),
-                            selectedTextColor = Color(0xFFE2B65C),
-                            indicatorColor = Color(0xFFE2B65C),
-                            unselectedIconColor = Color(0xFFB7C5D8),
-                            unselectedTextColor = Color(0xFFB7C5D8)
-                        )
-                    )""".replace("LABEL", label).replace("ICON", icon))
-          new = "\n".join(parts)
-          count = code.count(old)
-          if count != 1:
-              raise SystemExit(f"Expected exactly one original navigation block; found {count}")
-          source.write_text(code.replace(old, new, 1), encoding="utf-8")
-          print("Fixed: direct NavigationBarItem calls inside NavigationBar RowScope.")
-          PY
+              replacement.extend([
+                  f'{indent}NavigationBarItem(\n',
+                  f'{indent}    selected = selected == "{label}",\n',
+                  f'{indent}    onClick = {{ selected = "{label}" }},\n',
+                  f'{indent}    icon = {{ Icon(Icons.Default.{icon}, contentDescription = "{label}") }},\n',
+                  f'{indent}    label = {{ Text("{label}", fontWeight = if (selected == "{label}") FontWeight.Bold else FontWeight.Medium) }},\n',
+                  f'{indent}    colors = NavigationBarItemDefaults.colors(\n',
+                  f'{indent}        selectedIconColor = Color(0xFF101B2D),\n',
+                  f'{indent}        selectedTextColor = Color(0xFFE2B65C),\n',
+                  f'{indent}        indicatorColor = Color(0xFFE2B65C),\n',
+                  f'{indent}        unselectedIconColor = Color(0xFFB7C5D8),\n',
+                  f'{indent}        unselectedTextColor = Color(0xFFB7C5D8)\n',
+                  f'{indent}    )\n',
+                  f'{indent})\n'
+              ])
+          lines[start:end+1] = replacement
+          source.write_text("".join(lines), encoding="utf-8")
+          print(f"Replaced bottom navigation loop at lines {start+1}-{end+1} with direct RowScope calls")
+          PYCODE
 
       - name: Configure JVM 17
         shell: bash
