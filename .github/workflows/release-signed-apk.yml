@@ -49,9 +49,15 @@ jobs:
         run: |
           set -euo pipefail
 
-          PACKAGE=".github/workflows/AlArrab-2.4.0-build-package-reviewed.zip"
+          PACKAGE=".github/workflows/AlArrab-2.4.0-build-package-reviewed(1).zip"
 
-          test -s "$PACKAGE"
+          if [ ! -s "$PACKAGE" ]; then
+            echo "ERROR: Source package not found: $PACKAGE"
+            echo "Available ZIP files:"
+            find .github/workflows -maxdepth 1 -type f -iname "*.zip" -print
+            exit 1
+          fi
+
           unzip -tq "$PACKAGE"
 
           mkdir -p package-files build-source
@@ -81,15 +87,14 @@ jobs:
           }
 
           if ! find_project package-files; then
-            echo "Direct Android project not found."
-            echo "Checking nested ZIP files..."
+            echo "Checking nested ZIP archives..."
 
             INDEX=0
 
             while IFS= read -r -d '' SOURCE; do
               INDEX=$((INDEX + 1))
 
-              echo "Checking archive: $SOURCE"
+              echo "Checking: $SOURCE"
               unzip -tq "$SOURCE"
 
               DEST="build-source/candidate-$INDEX"
@@ -106,13 +111,13 @@ jobs:
 
           if [ -z "$PROJECT_DIR" ]; then
             echo "ERROR: Android project not found."
-            echo "Package contents:"
-            find package-files -maxdepth 7 -type f | head -250
+            echo "Extracted files:"
+            find package-files build-source -maxdepth 7 -type f | head -250
             exit 1
           fi
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Found Android project: $PROJECT_DIR"
+          echo "Found project: $PROJECT_DIR"
 
       - name: Configure JVM 17
         shell: bash
