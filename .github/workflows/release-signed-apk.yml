@@ -135,23 +135,29 @@ jobs:
 
           code = source.read_text(encoding="utf-8")
 
-          if "this.NavigationBarItem(" in code:
-              print("NavigationBar receiver is already patched.")
-          else:
-              code, count = re.subn(
-                  r"(?m)^(\s*)NavigationBarItem\(",
-                  r"\1this.NavigationBarItem(",
-                  code
-              )
+          code, count = re.subn(
+              r"(?<![\w.])NavigationBarItem\s*\(",
+              "this.NavigationBarItem(",
+              code
+          )
 
-              if count != 1:
-                  raise SystemExit(
-                      f"Expected exactly one NavigationBarItem call, found {count}"
-                  )
-
+          if count:
               source.write_text(code, encoding="utf-8")
-              print("NavigationBar receiver patched successfully.")
+              print(f"Patched {count} NavigationBarItem calls.")
+          elif "this.NavigationBarItem(" in code:
+              print("NavigationBarItem calls are already patched.")
+          else:
+              raise SystemExit("No NavigationBarItem calls were found.")
 
+          remaining = re.findall(
+              r"(?<![\w.])NavigationBarItem\s*\(",
+              code
+          )
+
+          if remaining:
+              raise SystemExit("Some NavigationBarItem calls remain unpatched.")
+
+          print("NavigationBar patch check passed.")
           PY
 
           grep -n "this.NavigationBarItem" \
@@ -236,7 +242,7 @@ jobs:
             --ks-pass env:ALARRAB_KEYSTORE_PASSWORD \
             --key-pass env:ALARRAB_KEY_PASSWORD \
             --out output/AlArrab-2.4.0-release-signed.apk \
-            output/AlArrab-aligned.apk
+            output/Alarrab-aligned.apk
 
           "$BUILD_TOOLS/apksigner" verify \
             --verbose --print-certs \
