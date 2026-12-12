@@ -14,7 +14,6 @@ jobs:
   release:
     runs-on: ubuntu-latest
     timeout-minutes: 60
-
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -33,10 +32,7 @@ jobs:
         run: |
           set -euo pipefail
           yes | sdkmanager --licenses || true
-          sdkmanager \
-            "platforms;android-35" \
-            "build-tools;35.0.0" \
-            "platform-tools"
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -47,85 +43,106 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
           PACKAGE=".github/workflows/AlArrab-2.4.0-build-package-reviewed(1).zip"
-
           if [ ! -s "$PACKAGE" ]; then
             echo "ERROR: Source package not found: $PACKAGE"
             find .github/workflows -maxdepth 1 -type f -iname "*.zip" -print
             exit 1
           fi
-
           unzip -tq "$PACKAGE"
-
           mkdir -p package-files build-source
           unzip -oq "$PACKAGE" -d package-files
-
           PROJECT_DIR=""
-
           find_project() {
             local BASE="$1"
-
             while IFS= read -r -d '' SETTINGS; do
               local ROOT
               ROOT="$(dirname "$SETTINGS")"
-
-              if [ -f "$ROOT/app/build.gradle.kts" ] || \
-                 [ -f "$ROOT/app/build.gradle" ]; then
+              if [ -f "$ROOT/app/build.gradle.kts" ] || [ -f "$ROOT/app/build.gradle" ]; then
                 PROJECT_DIR="$ROOT"
                 return 0
               fi
-            done < <(
-              find "$BASE" -type f \
-                \( -name "settings.gradle.kts" -o -name "settings.gradle" \) \
-                -print0
-            )
-
+            done < <(find "$BASE" -type f \( -name "settings.gradle.kts" -o -name "settings.gradle" \) -print0)
             return 1
           }
-
           if ! find_project package-files; then
-            echo "Checking nested ZIP archives..."
-
             INDEX=0
-
             while IFS= read -r -d '' SOURCE; do
               INDEX=$((INDEX + 1))
-
-              echo "Checking: $SOURCE"
               unzip -tq "$SOURCE"
-
               DEST="build-source/candidate-$INDEX"
               mkdir -p "$DEST"
               unzip -oq "$SOURCE" -d "$DEST"
-
-              if find_project "$DEST"; then
-                break
-              fi
-            done < <(
-              find package-files -type f -iname "*.zip" -print0
-            )
+              if find_project "$DEST"; then break; fi
+            done < <(find package-files -type f -iname "*.zip" -print0)
           fi
-
           if [ -z "$PROJECT_DIR" ]; then
             echo "ERROR: Android project not found."
             find package-files build-source -maxdepth 7 -type f | head -250
             exit 1
           fi
-
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Found project: $PROJECT_DIR"
 
-      # IMPORTANT:
-      # Do not rewrite NavigationBarItem. The source already places it
-      # inside NavigationBar's RowScope. Prefixing it with "this."
-      # breaks Compose receiver resolution and causes the Kotlin errors.
+      - name: Fix Compose NavigationBar scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+
+          source = Path(os.environ["PROJECT_DIR"]) / "app/src/main/java/com/alarab/accounting/MainActivity.kt"
+          code = source.read_text(encoding="utf-8")
+          old = """                    listOf("الرئيسية", "العمليات", "الأرصدة", "مطابقة", "التقارير", "الديون", "النسخ الاحتياطي").forEachIndexed { i, label ->
+                        val icon = when (i) { 0 -> Icons.Default.Home; 1 -> Icons.Default.ReceiptLong; 2 -> Icons.Default.AccountBalance; 3 -> Icons.Default.SyncAlt; 4 -> Icons.Default.Assessment; 5 -> Icons.Default.Assessment; else -> Icons.Default.Cloud }
+                        NavigationBarItem(
+                            selected = selected == label,
+                            onClick = { selected = label },
+                            icon = { Icon(icon, contentDescription = label) },
+                            label = { Text(label, fontWeight = if (selected == label) FontWeight.Bold else FontWeight.Medium) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = Color(0xFF101B2D),
+                                selectedTextColor = Color(0xFFE2B65C),
+                                indicatorColor = Color(0xFFE2B65C),
+                                unselectedIconColor = Color(0xFFB7C5D8),
+                                unselectedTextColor = Color(0xFFB7C5D8)
+                            )
+                        )
+                    }"""
+          labels = [
+              ("الرئيسية", "Home"), ("العمليات", "ReceiptLong"),
+              ("الأرصدة", "AccountBalance"), ("مطابقة", "SyncAlt"),
+              ("التقارير", "Assessment"), ("الديون", "Assessment"),
+              ("النسخ الاحتياطي", "Cloud")
+          ]
+          parts = []
+          for label, icon in labels:
+              parts.append("""                    NavigationBarItem(
+                        selected = selected == "LABEL",
+                        onClick = { selected = "LABEL" },
+                        icon = { Icon(Icons.Default.ICON, contentDescription = "LABEL") },
+                        label = { Text("LABEL", fontWeight = if (selected == "LABEL") FontWeight.Bold else FontWeight.Medium) },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = Color(0xFF101B2D),
+                            selectedTextColor = Color(0xFFE2B65C),
+                            indicatorColor = Color(0xFFE2B65C),
+                            unselectedIconColor = Color(0xFFB7C5D8),
+                            unselectedTextColor = Color(0xFFB7C5D8)
+                        )
+                    )""".replace("LABEL", label).replace("ICON", icon))
+          new = "\n".join(parts)
+          count = code.count(old)
+          if count != 1:
+              raise SystemExit(f"Expected exactly one original navigation block; found {count}")
+          source.write_text(code.replace(old, new, 1), encoding="utf-8")
+          print("Fixed: direct NavigationBarItem calls inside NavigationBar RowScope.")
+          PY
 
       - name: Configure JVM 17
         shell: bash
         run: |
           set -euo pipefail
-
           cat > "$GITHUB_WORKSPACE/jvm17.init.gradle" <<'EOF'
           gradle.projectsEvaluated {
             allprojects {
@@ -133,7 +150,6 @@ jobs:
                 sourceCompatibility = '17'
                 targetCompatibility = '17'
               }
-
               tasks.configureEach { task ->
                 if (task.class.name.contains('KotlinCompile')) {
                   task.kotlinOptions.jvmTarget = '17'
@@ -147,27 +163,15 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-
           mkdir -p "$GITHUB_WORKSPACE/diagnostics"
-
-          echo "Starting detailed Gradle build..."
-          echo "Project directory: $PROJECT_DIR"
           gradle --version
-
           set +e
-          gradle --no-daemon \
-            --stacktrace \
-            --info \
-            --warning-mode all \
+          gradle --no-daemon --stacktrace --info --warning-mode all \
             --init-script "$GITHUB_WORKSPACE/jvm17.init.gradle" \
-            -p "$PROJECT_DIR" \
-            clean :app:assembleRelease \
+            -p "$PROJECT_DIR" clean :app:assembleRelease \
             2>&1 | tee "$GITHUB_WORKSPACE/diagnostics/gradle-build.log"
-
           BUILD_STATUS=${PIPESTATUS[0]}
           set -e
-
-          echo "Gradle exit code: $BUILD_STATUS"
           exit "$BUILD_STATUS"
 
       - name: Upload Build Diagnostics
@@ -188,41 +192,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
           test -n "$ALARRAB_KEYSTORE_BASE64"
           test -n "$ALARRAB_KEYSTORE_PASSWORD"
           test -n "$ALARRAB_KEY_ALIAS"
           test -n "$ALARRAB_KEY_PASSWORD"
-
-          printf '%s' "$ALARRAB_KEYSTORE_BASE64" \
-            | base64 --decode > "$RUNNER_TEMP/alarrab.jks"
-
-          keytool -list \
-            -keystore "$RUNNER_TEMP/alarrab.jks" \
-            -storepass "$ALARRAB_KEYSTORE_PASSWORD" >/dev/null
-
+          printf '%s' "$ALARRAB_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/alarrab.jks"
+          keytool -list -keystore "$RUNNER_TEMP/alarrab.jks" -storepass "$ALARRAB_KEYSTORE_PASSWORD" >/dev/null
           APK=""
-
-          while IFS= read -r FILE; do
-            APK="$FILE"
-            break
-          done < <(
-            find "$PROJECT_DIR/app/build/outputs/apk/release" \
-              -type f -name "*.apk" -print
-          )
-
-          if [ -z "$APK" ]; then
-            echo "ERROR: Release APK was not found."
-            exit 1
-          fi
-
+          while IFS= read -r FILE; do APK="$FILE"; break; done < <(find "$PROJECT_DIR/app/build/outputs/apk/release" -type f -name "*.apk" -print)
+          if [ -z "$APK" ]; then echo "ERROR: Release APK was not found."; exit 1; fi
           BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
-
           mkdir -p output
-
-          "$BUILD_TOOLS/zipalign" -f -v 4 \
-            "$APK" output/AlArrab-aligned.apk
-
+          "$BUILD_TOOLS/zipalign" -f -v 4 "$APK" output/AlArrab-aligned.apk
           "$BUILD_TOOLS/apksigner" sign \
             --ks "$RUNNER_TEMP/alarrab.jks" \
             --ks-key-alias "$ALARRAB_KEY_ALIAS" \
@@ -230,13 +211,8 @@ jobs:
             --key-pass env:ALARRAB_KEY_PASSWORD \
             --out output/AlArrab-2.4.0-release-signed.apk \
             output/AlArrab-aligned.apk
-
-          "$BUILD_TOOLS/apksigner" verify \
-            --verbose --print-certs \
-            output/AlArrab-2.4.0-release-signed.apk
-
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs output/AlArrab-2.4.0-release-signed.apk
           test -s output/AlArrab-2.4.0-release-signed.apk
-          ls -lh output/AlArrab-2.4.0-release-signed.apk
 
       - name: Upload Signed APK
         uses: actions/upload-artifact@v4
