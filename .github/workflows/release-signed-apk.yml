@@ -30,6 +30,7 @@ jobs:
         uses: android-actions/setup-android@v4
 
       - name: Install Android SDK
+        shell: bash
         run: |
           set -euo pipefail
           yes | sdkmanager --licenses || true
@@ -58,39 +59,63 @@ jobs:
 
           PROJECT_DIR=""
 
-          while IFS= read -r -d '' SOURCE; do
-            echo "Checking: $SOURCE"
-            unzip -tq "$SOURCE"
-
-            DEST="build-source/candidate-$(date +%s%N)"
-            mkdir -p "$DEST"
-            unzip -oq "$SOURCE" -d "$DEST"
+          find_project() {
+            local BASE="$1"
 
             while IFS= read -r -d '' SETTINGS; do
+              local ROOT
               ROOT="$(dirname "$SETTINGS")"
 
-              if [ -f "$ROOT/app/build.gradle.kts" ]; then
+              if [ -f "$ROOT/app/build.gradle.kts" ] || \
+                 [ -f "$ROOT/app/build.gradle" ]; then
                 PROJECT_DIR="$ROOT"
-                break 2
+                return 0
               fi
             done < <(
-              find "$DEST" -type f \
-                -name "settings.gradle.kts" -print0
+              find "$BASE" -type f \
+                \( -name "settings.gradle.kts" -o -name "settings.gradle" \) \
+                -print0
             )
-          done < <(
-            find package-files -type f -iname "*.zip" -print0
-          )
+
+            return 1
+          }
+
+          if ! find_project package-files; then
+            echo "Direct Android project not found."
+            echo "Checking nested ZIP files..."
+
+            INDEX=0
+
+            while IFS= read -r -d '' SOURCE; do
+              INDEX=$((INDEX + 1))
+
+              echo "Checking archive: $SOURCE"
+              unzip -tq "$SOURCE"
+
+              DEST="build-source/candidate-$INDEX"
+              mkdir -p "$DEST"
+              unzip -oq "$SOURCE" -d "$DEST"
+
+              if find_project "$DEST"; then
+                break
+              fi
+            done < <(
+              find package-files -type f -iname "*.zip" -print0
+            )
+          fi
 
           if [ -z "$PROJECT_DIR" ]; then
             echo "ERROR: Android project not found."
-            find build-source -maxdepth 6 -type f | head -200
+            echo "Package contents:"
+            find package-files -maxdepth 7 -type f | head -250
             exit 1
           fi
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Found project: $PROJECT_DIR"
+          echo "Found Android project: $PROJECT_DIR"
 
       - name: Configure JVM 17
+        shell: bash
         run: |
           set -euo pipefail
 
@@ -112,6 +137,7 @@ jobs:
           EOF
 
       - name: Build Release APK
+        shell: bash
         run: |
           set -euo pipefail
 
