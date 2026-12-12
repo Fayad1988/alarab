@@ -188,12 +188,38 @@ jobs:
       - name: Build Release APK
         shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
 
+          mkdir -p "$GITHUB_WORKSPACE/diagnostics"
+
+          echo "Starting detailed Gradle build..."
+          echo "Project directory: $PROJECT_DIR"
+          gradle --version
+
+          set +e
           gradle --no-daemon \
+            --stacktrace \
+            --info \
+            --warning-mode all \
             --init-script "$GITHUB_WORKSPACE/jvm17.init.gradle" \
             -p "$PROJECT_DIR" \
-            clean :app:assembleRelease
+            clean :app:assembleRelease \
+            2>&1 | tee "$GITHUB_WORKSPACE/diagnostics/gradle-build.log"
+
+          BUILD_STATUS=${PIPESTATUS[0]}
+          set -e
+
+          echo "Gradle exit code: $BUILD_STATUS"
+          exit "$BUILD_STATUS"
+
+      - name: Upload Build Diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: AlArrab-build-diagnostics
+          path: diagnostics/
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Sign and Verify APK
         env:
@@ -227,7 +253,10 @@ jobs:
               -type f -name "*.apk" -print
           )
 
-          test -n "$APK"
+          if [ -z "$APK" ]; then
+            echo "ERROR: Release APK was not found."
+            exit 1
+          fi
 
           BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
 
@@ -242,7 +271,7 @@ jobs:
             --ks-pass env:ALARRAB_KEYSTORE_PASSWORD \
             --key-pass env:ALARRAB_KEY_PASSWORD \
             --out output/AlArrab-2.4.0-release-signed.apk \
-            output/Alarrab-aligned.apk
+            output/AlArrab-aligned.apk
 
           "$BUILD_TOOLS/apksigner" verify \
             --verbose --print-certs \
