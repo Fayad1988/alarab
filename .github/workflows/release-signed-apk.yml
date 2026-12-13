@@ -34,10 +34,7 @@ jobs:
         run: |
           set -euo pipefail
           yes | sdkmanager --licenses || true
-          sdkmanager \
-            "platforms;android-35" \
-            "build-tools;35.0.0" \
-            "platform-tools"
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -50,12 +47,7 @@ jobs:
           set -euo pipefail
 
           PACKAGE=".github/workflows/AlArrab-2.4.0-build-package-reviewed(1).zip"
-
-          if [ ! -s "$PACKAGE" ]; then
-            echo "ERROR: Source package not found."
-            exit 1
-          fi
-
+          test -s "$PACKAGE"
           unzip -tq "$PACKAGE"
 
           mkdir -p package-files build-source
@@ -65,43 +57,33 @@ jobs:
 
           find_project() {
             local BASE="$1"
-            local SETTINGS
-            local ROOT
+            local SETTINGS ROOT
 
             while IFS= read -r -d '' SETTINGS; do
               ROOT="$(dirname "$SETTINGS")"
-
-              if [ -f "$ROOT/app/build.gradle.kts" ] || \
-                 [ -f "$ROOT/app/build.gradle" ]; then
+              if [ -f "$ROOT/app/build.gradle.kts" ] || [ -f "$ROOT/app/build.gradle" ]; then
                 PROJECT_DIR="$ROOT"
                 return 0
               fi
             done < <(
               find "$BASE" -type f \
-                \( -name "settings.gradle.kts" -o -name "settings.gradle" \) \
-                -print0
+                \( -name "settings.gradle.kts" -o -name "settings.gradle" \) -print0
             )
-
             return 1
           }
 
           if ! find_project package-files; then
             INDEX=0
-
             while IFS= read -r -d '' SOURCE; do
               INDEX=$((INDEX + 1))
               unzip -tq "$SOURCE"
-
               DEST="build-source/candidate-$INDEX"
               mkdir -p "$DEST"
               unzip -oq "$SOURCE" -d "$DEST"
-
               if find_project "$DEST"; then
                 break
               fi
-            done < <(
-              find package-files -type f -iname "*.zip" -print0
-            )
+            done < <(find package-files -type f -iname "*.zip" -print0)
           fi
 
           if [ -z "$PROJECT_DIR" ]; then
@@ -112,64 +94,87 @@ jobs:
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Found project: $PROJECT_DIR"
-
           test -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
 
-      - name: Repair and Verify Navigation Source
+      - name: Repair Compose Navigation
         shell: bash
         run: |
           set -euo pipefail
 
-          MAIN="$(find "$PROJECT_DIR/app/src/main" \
-            -type f -name "MainActivity.kt" -print -quit)"
+          MAIN="$(find "$PROJECT_DIR/app/src/main" -type f \
+            -name "MainActivity.kt" -print -quit)"
 
           if [ -z "$MAIN" ]; then
             echo "ERROR: MainActivity.kt not found."
             exit 1
           fi
 
-          echo "Applying verified Compose navigation correction."
-
           python3 - "$MAIN" <<'PY'
+          import re
           import sys
           from pathlib import Path
 
           path = Path(sys.argv[1])
           source = path.read_text(encoding="utf-8")
 
-          old = 'listOf("الرئيسية", "العمليات", "الأرصدة", "مطابقة", "التقارير", "الديون", "النسخ الاحتياطي").forEachIndexed { i, label ->'
-          new = 'for ((i, label) in listOf("الرئيسية", "العمليات", "الأرصدة", "مطابقة", "التقارير", "الديون", "النسخ الاحتياطي").withIndex()) {'
+          if "NavigationBar(" not in source or "NavigationBarItem(" not in source:
+              raise SystemExit("ERROR: NavigationBar structure not found.")
 
-          count = source.count(old)
+          # Find a forEachIndexed call whose receiver is either a variable
+          # (including dotted names) or a listOf(...) expression.
+          pattern = re.compile(
+              r'(?P<receiver>'
+              r'listOf\s*\([^()]*\)'
+              r'|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*'
+              r')\s*\.\s*forEachIndexed\s*'
+              r'\{\s*(?P<index>[A-Za-z_]\w*)\s*,\s*'
+              r'(?P<item>[A-Za-z_]\w*)\s*->',
+              re.DOTALL
+          )
 
-          if count == 0:
-              expected = 'for ((i, label) in listOf("الرئيسية", "العمليات", "الأرصدة", "مطابقة", "التقارير", "الديون", "النسخ الاحتياطي").withIndex()) {'
-              if expected not in source:
-                  raise SystemExit(
-                      "ERROR: Navigation source differs from the reviewed structure. "
-                      "No unsafe automatic edit was made."
-                  )
-              print("Navigation loop already corrected.")
-          elif count == 1:
-              source = source.replace(old, new, 1)
+          matches = list(pattern.finditer(source))
+
+          if len(matches) == 1:
+              m = matches[0]
+              receiver = m.group("receiver")
+              index = m.group("index")
+              item = m.group("item")
+
+              replacement = (
+                  f'for (({index}, {item}) in {receiver}.withIndex()) {{'
+              )
+
+              source = source[:m.start()] + replacement + source[m.end():]
               path.write_text(source, encoding="utf-8")
-              print("Navigation loop corrected successfully.")
+              print("Compose navigation loop converted.")
+          elif len(matches) == 0:
+              already_fixed = re.search(
+                  r'for\s*\(\s*\([^)]*,[^)]*\)\s+in\s+'
+                  r'(?:listOf\s*\(|[A-Za-z_]\w*)',
+                  source
+              )
+              if not already_fixed:
+                  print("Navigation loop was not matched by the safe pattern.")
+                  print("Navigation-related source lines:")
+                  for number, line in enumerate(source.splitlines(), 1):
+                      if "NavigationBar" in line or "forEachIndexed" in line:
+                          print(f"{number}: {line}")
+                  raise SystemExit(
+                      "ERROR: Navigation loop needs source-specific correction."
+                  )
+              print("A direct for-loop is already present.")
           else:
               raise SystemExit(
-                  f"ERROR: Found {count} matching navigation loops; expected exactly one."
+                  f"ERROR: Found {len(matches)} candidate loops; refusing ambiguous edit."
               )
+
+          if "NavigationBar(" not in source:
+              raise SystemExit("ERROR: NavigationBar missing after correction.")
+          if "NavigationBarItem(" not in source:
+              raise SystemExit("ERROR: NavigationBarItem missing after correction.")
+
+          print("Navigation source check passed.")
           PY
-
-          grep -Fq "NavigationBar(" "$MAIN"
-          grep -Fq "NavigationBarItem(" "$MAIN"
-          grep -Fq "withIndex()) {" "$MAIN"
-
-          if grep -Fq 'forEachIndexed { i, label' "$MAIN"; then
-            echo "ERROR: Old Compose navigation loop still exists."
-            exit 1
-          fi
-
-          echo "Navigation source correction verified."
 
       - name: Configure JVM 17
         shell: bash
@@ -183,7 +188,6 @@ jobs:
                 sourceCompatibility = '17'
                 targetCompatibility = '17'
               }
-
               tasks.configureEach { task ->
                 if (task.class.name.contains('KotlinCompile')) {
                   task.kotlinOptions.jvmTarget = '17'
@@ -197,7 +201,6 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-
           mkdir -p diagnostics
 
           echo "Project: $PROJECT_DIR"
@@ -250,10 +253,8 @@ jobs:
             -keystore "$RUNNER_TEMP/alarrab.jks" \
             -storepass "$ALARRAB_KEYSTORE_PASSWORD" >/dev/null
 
-          APK="$(
-            find "$PROJECT_DIR/app/build/outputs/apk/release" \
-              -type f -name "*.apk" -print -quit
-          )"
+          APK="$(find "$PROJECT_DIR/app/build/outputs/apk/release" \
+            -type f -name "*.apk" -print -quit)"
 
           if [ -z "$APK" ]; then
             echo "ERROR: Release APK not found."
