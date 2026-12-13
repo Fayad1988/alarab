@@ -110,70 +110,42 @@ jobs:
           fi
 
           python3 - "$MAIN" <<'PY'
-          import re
           import sys
           from pathlib import Path
 
           path = Path(sys.argv[1])
           source = path.read_text(encoding="utf-8")
 
-          if "NavigationBar(" not in source or "NavigationBarItem(" not in source:
-              raise SystemExit("ERROR: NavigationBar structure not found.")
+          old = 'listOf("الرئيسية", "العمليات", "الأرصدة", "مطابقة", "التقارير", "الديون", "النسخ الاحتياطي").forEachIndexed { i, label ->'
 
-          # Find a forEachIndexed call whose receiver is either a variable
-          # (including dotted names) or a listOf(...) expression.
-          pattern = re.compile(
-              r'(?P<receiver>'
-              r'listOf\s*\([^()]*\)'
-              r'|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*'
-              r')\s*\.\s*forEachIndexed\s*'
-              r'\{\s*(?P<index>[A-Za-z_]\w*)\s*,\s*'
-              r'(?P<item>[A-Za-z_]\w*)\s*->',
-              re.DOTALL
-          )
+          new = 'for ((i, label) in listOf("الرئيسية", "العمليات", "الأرصدة", "مطابقة", "التقارير", "الديون", "النسخ الاحتياطي").withIndex()) {'
 
-          matches = list(pattern.finditer(source))
+          count = source.count(old)
 
-          if len(matches) == 1:
-              m = matches[0]
-              receiver = m.group("receiver")
-              index = m.group("index")
-              item = m.group("item")
-
-              replacement = (
-                  f'for (({index}, {item}) in {receiver}.withIndex()) {{'
-              )
-
-              source = source[:m.start()] + replacement + source[m.end():]
+          if count == 1:
+              source = source.replace(old, new, 1)
               path.write_text(source, encoding="utf-8")
-              print("Compose navigation loop converted.")
-          elif len(matches) == 0:
-              already_fixed = re.search(
-                  r'for\s*\(\s*\([^)]*,[^)]*\)\s+in\s+'
-                  r'(?:listOf\s*\(|[A-Za-z_]\w*)',
-                  source
-              )
-              if not already_fixed:
-                  print("Navigation loop was not matched by the safe pattern.")
-                  print("Navigation-related source lines:")
-                  for number, line in enumerate(source.splitlines(), 1):
-                      if "NavigationBar" in line or "forEachIndexed" in line:
-                          print(f"{number}: {line}")
-                  raise SystemExit(
-                      "ERROR: Navigation loop needs source-specific correction."
-                  )
-              print("A direct for-loop is already present.")
+              print("Navigation loop corrected successfully.")
+
+          elif count == 0 and new in source:
+              print("Navigation loop is already corrected.")
+
           else:
               raise SystemExit(
-                  f"ERROR: Found {len(matches)} candidate loops; refusing ambiguous edit."
+                  f"ERROR: Expected one exact navigation loop, found {count}. "
+                  "No source change was made."
               )
 
           if "NavigationBar(" not in source:
-              raise SystemExit("ERROR: NavigationBar missing after correction.")
-          if "NavigationBarItem(" not in source:
-              raise SystemExit("ERROR: NavigationBarItem missing after correction.")
+              raise SystemExit("ERROR: NavigationBar missing.")
 
-          print("Navigation source check passed.")
+          if "NavigationBarItem(" not in source:
+              raise SystemExit("ERROR: NavigationBarItem missing.")
+
+          if old in source:
+              raise SystemExit("ERROR: Old navigation loop still exists.")
+
+          print("Navigation source verification passed.")
           PY
 
       - name: Configure JVM 17
@@ -204,6 +176,7 @@ jobs:
           mkdir -p diagnostics
 
           echo "Project: $PROJECT_DIR"
+          java -version
           gradle --version
 
           set +e
