@@ -128,20 +128,31 @@ jobs:
             exit 1
           fi
 
-          echo "Checking original NavigationBar source."
-          grep -n "NavigationBar(" "$MAIN"
-          grep -n "NavigationBarItem(" "$MAIN"
+          echo "Checking navigation structure."
 
-          ITEM_COUNT="$(grep -c "NavigationBarItem(" "$MAIN" || true)"
-
-          echo "NavigationBarItem count: $ITEM_COUNT"
-
-          if [ "$ITEM_COUNT" -lt 7 ]; then
-            echo "ERROR: Expected at least seven navigation items."
+          if ! grep -Fq "NavigationBar(" "$MAIN"; then
+            echo "ERROR: NavigationBar is missing."
             exit 1
           fi
 
-          echo "Navigation source verified. No source modification required."
+          if ! grep -Fq "NavigationBarItem(" "$MAIN"; then
+            echo "ERROR: NavigationBarItem is missing."
+            exit 1
+          fi
+
+          if ! grep -Fq "forEachIndexed" "$MAIN"; then
+            echo "ERROR: Navigation iteration loop is missing."
+            exit 1
+          fi
+
+          if ! grep -Fq 'listOf("الرئيسية", "العمليات", "الأرصدة", "مطابقة", "التقارير", "الديون", "النسخ الاحتياطي")' "$MAIN"; then
+            echo "ERROR: Expected navigation destinations are missing."
+            exit 1
+          fi
+
+          echo "Navigation structure verified."
+          echo "Seven destinations are defined in one loop."
+          echo "No source modification required."
 
       - name: Configure JVM 17
         shell: bash
