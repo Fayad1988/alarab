@@ -1,3 +1,4 @@
+
 name: Build and Sign AlArrab 2.4.0
 
 on:
@@ -14,6 +15,7 @@ jobs:
   release:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -32,7 +34,10 @@ jobs:
         run: |
           set -euo pipefail
           yes | sdkmanager --licenses || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+          sdkmanager \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "platform-tools"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -43,106 +48,75 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           PACKAGE=".github/workflows/AlArrab-2.4.0-build-package-reviewed(1).zip"
+
           if [ ! -s "$PACKAGE" ]; then
             echo "ERROR: Source package not found: $PACKAGE"
             find .github/workflows -maxdepth 1 -type f -iname "*.zip" -print
             exit 1
           fi
+
           unzip -tq "$PACKAGE"
           mkdir -p package-files build-source
           unzip -oq "$PACKAGE" -d package-files
+
           PROJECT_DIR=""
+
           find_project() {
             local BASE="$1"
+
             while IFS= read -r -d '' SETTINGS; do
               local ROOT
               ROOT="$(dirname "$SETTINGS")"
-              if [ -f "$ROOT/app/build.gradle.kts" ] || [ -f "$ROOT/app/build.gradle" ]; then
+
+              if [ -f "$ROOT/app/build.gradle.kts" ] || \
+                 [ -f "$ROOT/app/build.gradle" ]; then
                 PROJECT_DIR="$ROOT"
                 return 0
               fi
-            done < <(find "$BASE" -type f \( -name "settings.gradle.kts" -o -name "settings.gradle" \) -print0)
+            done < <(
+              find "$BASE" -type f \
+                \( -name "settings.gradle.kts" -o -name "settings.gradle" \) \
+                -print0
+            )
+
             return 1
           }
+
           if ! find_project package-files; then
             INDEX=0
+
             while IFS= read -r -d '' SOURCE; do
               INDEX=$((INDEX + 1))
               unzip -tq "$SOURCE"
+
               DEST="build-source/candidate-$INDEX"
               mkdir -p "$DEST"
               unzip -oq "$SOURCE" -d "$DEST"
-              if find_project "$DEST"; then break; fi
-            done < <(find package-files -type f -iname "*.zip" -print0)
+
+              if find_project "$DEST"; then
+                break
+              fi
+            done < <(
+              find package-files -type f -iname "*.zip" -print0
+            )
           fi
+
           if [ -z "$PROJECT_DIR" ]; then
             echo "ERROR: Android project not found."
             find package-files build-source -maxdepth 7 -type f | head -250
             exit 1
           fi
+
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Found project: $PROJECT_DIR"
-
-      - name: Fix Compose NavigationBar scope
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 - <<'PYCODE'
-          from pathlib import Path
-          import os
-
-          source = Path(os.environ["PROJECT_DIR"]) / "app/src/main/java/com/alarab/accounting/MainActivity.kt"
-          lines = source.read_text(encoding="utf-8").splitlines(keepends=True)
-          starts = [i for i, line in enumerate(lines) if ".forEachIndexed { i, label ->" in line and '"الرئيسية"' in line]
-          if len(starts) != 1:
-              raise SystemExit(f"Expected one bottom navigation loop; found {len(starts)}")
-
-          start = starts[0]
-          depth = 0
-          end = None
-          for i in range(start, len(lines)):
-              # This loop body contains Kotlin lambdas but no brace characters in string literals.
-              depth += lines[i].count("{") - lines[i].count("}")
-              if i > start and depth == 0:
-                  end = i
-                  break
-          if end is None:
-              raise SystemExit("Could not find the end of the bottom navigation loop")
-
-          indent = lines[start][:len(lines[start]) - len(lines[start].lstrip())]
-          labels = [
-              ("الرئيسية", "Home"), ("العمليات", "ReceiptLong"),
-              ("الأرصدة", "AccountBalance"), ("مطابقة", "SyncAlt"),
-              ("التقارير", "Assessment"), ("الديون", "Assessment"),
-              ("النسخ الاحتياطي", "Cloud")
-          ]
-          replacement = []
-          for label, icon in labels:
-              replacement.extend([
-                  f'{indent}NavigationBarItem(\n',
-                  f'{indent}    selected = selected == "{label}",\n',
-                  f'{indent}    onClick = {{ selected = "{label}" }},\n',
-                  f'{indent}    icon = {{ Icon(Icons.Default.{icon}, contentDescription = "{label}") }},\n',
-                  f'{indent}    label = {{ Text("{label}", fontWeight = if (selected == "{label}") FontWeight.Bold else FontWeight.Medium) }},\n',
-                  f'{indent}    colors = NavigationBarItemDefaults.colors(\n',
-                  f'{indent}        selectedIconColor = Color(0xFF101B2D),\n',
-                  f'{indent}        selectedTextColor = Color(0xFFE2B65C),\n',
-                  f'{indent}        indicatorColor = Color(0xFFE2B65C),\n',
-                  f'{indent}        unselectedIconColor = Color(0xFFB7C5D8),\n',
-                  f'{indent}        unselectedTextColor = Color(0xFFB7C5D8)\n',
-                  f'{indent}    )\n',
-                  f'{indent})\n'
-              ])
-          lines[start:end+1] = replacement
-          source.write_text("".join(lines), encoding="utf-8")
-          print(f"Replaced bottom navigation loop at lines {start+1}-{end+1} with direct RowScope calls")
-          PYCODE
 
       - name: Configure JVM 17
         shell: bash
         run: |
           set -euo pipefail
+
           cat > "$GITHUB_WORKSPACE/jvm17.init.gradle" <<'EOF'
           gradle.projectsEvaluated {
             allprojects {
@@ -150,6 +124,7 @@ jobs:
                 sourceCompatibility = '17'
                 targetCompatibility = '17'
               }
+
               tasks.configureEach { task ->
                 if (task.class.name.contains('KotlinCompile')) {
                   task.kotlinOptions.jvmTarget = '17'
@@ -163,15 +138,26 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
+
           mkdir -p "$GITHUB_WORKSPACE/diagnostics"
+
+          echo "Project directory: $PROJECT_DIR"
           gradle --version
+
           set +e
-          gradle --no-daemon --stacktrace --info --warning-mode all \
+          gradle --no-daemon \
+            --stacktrace \
+            --info \
+            --warning-mode all \
             --init-script "$GITHUB_WORKSPACE/jvm17.init.gradle" \
-            -p "$PROJECT_DIR" clean :app:assembleRelease \
+            -p "$PROJECT_DIR" \
+            clean :app:assembleRelease \
             2>&1 | tee "$GITHUB_WORKSPACE/diagnostics/gradle-build.log"
+
           BUILD_STATUS=${PIPESTATUS[0]}
           set -e
+
+          echo "Gradle exit code: $BUILD_STATUS"
           exit "$BUILD_STATUS"
 
       - name: Upload Build Diagnostics
@@ -192,18 +178,40 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           test -n "$ALARRAB_KEYSTORE_BASE64"
           test -n "$ALARRAB_KEYSTORE_PASSWORD"
           test -n "$ALARRAB_KEY_ALIAS"
           test -n "$ALARRAB_KEY_PASSWORD"
-          printf '%s' "$ALARRAB_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/alarrab.jks"
-          keytool -list -keystore "$RUNNER_TEMP/alarrab.jks" -storepass "$ALARRAB_KEYSTORE_PASSWORD" >/dev/null
+
+          printf '%s' "$ALARRAB_KEYSTORE_BASE64" \
+            | base64 --decode > "$RUNNER_TEMP/alarrab.jks"
+
+          keytool -list \
+            -keystore "$RUNNER_TEMP/alarrab.jks" \
+            -storepass "$ALARRAB_KEYSTORE_PASSWORD" >/dev/null
+
           APK=""
-          while IFS= read -r FILE; do APK="$FILE"; break; done < <(find "$PROJECT_DIR/app/build/outputs/apk/release" -type f -name "*.apk" -print)
-          if [ -z "$APK" ]; then echo "ERROR: Release APK was not found."; exit 1; fi
+
+          while IFS= read -r FILE; do
+            APK="$FILE"
+            break
+          done < <(
+            find "$PROJECT_DIR/app/build/outputs/apk/release" \
+              -type f -name "*.apk" -print
+          )
+
+          if [ -z "$APK" ]; then
+            echo "ERROR: Release APK was not found."
+            exit 1
+          fi
+
           BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
           mkdir -p output
-          "$BUILD_TOOLS/zipalign" -f -v 4 "$APK" output/AlArrab-aligned.apk
+
+          "$BUILD_TOOLS/zipalign" -f -v 4 \
+            "$APK" output/AlArrab-aligned.apk
+
           "$BUILD_TOOLS/apksigner" sign \
             --ks "$RUNNER_TEMP/alarrab.jks" \
             --ks-key-alias "$ALARRAB_KEY_ALIAS" \
@@ -211,8 +219,13 @@ jobs:
             --key-pass env:ALARRAB_KEY_PASSWORD \
             --out output/AlArrab-2.4.0-release-signed.apk \
             output/AlArrab-aligned.apk
-          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs output/AlArrab-2.4.0-release-signed.apk
+
+          "$BUILD_TOOLS/apksigner" verify \
+            --verbose --print-certs \
+            output/AlArrab-2.4.0-release-signed.apk
+
           test -s output/AlArrab-2.4.0-release-signed.apk
+          ls -lh output/AlArrab-2.4.0-release-signed.apk
 
       - name: Upload Signed APK
         uses: actions/upload-artifact@v4
