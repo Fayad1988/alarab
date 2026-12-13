@@ -32,6 +32,22 @@ jobs:
           test -f "$PROJECT_DIR/settings.gradle.kts"
           test -f "$PROJECT_DIR/app/build.gradle.kts"
           grep -q 'versionName = "2.5.0"' "$PROJECT_DIR/app/build.gradle.kts"
+
+          # Align Java compilation with Kotlin's JVM 17 target.
+          python3 - "$PROJECT_DIR/app/build.gradle.kts" <<'PY'
+          from pathlib import Path
+          import sys
+          p = Path(sys.argv[1])
+          s = p.read_text()
+          marker = "    compileOptions {\n        sourceCompatibility = JavaVersion.VERSION_17\n        targetCompatibility = JavaVersion.VERSION_17\n    }\n"
+          if "compileOptions" not in s:
+              if "android {" not in s:
+                  raise SystemExit("Could not find android block in app/build.gradle.kts")
+              s = s.replace("android {\n", "android {\n" + marker, 1)
+          p.write_text(s)
+          print("Configured Java source/target compatibility to JVM 17")
+          PY
+
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Verified source project: $PROJECT_DIR"
 
