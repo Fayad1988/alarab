@@ -51,7 +51,11 @@ jobs:
 
           PACKAGE=".github/workflows/AlArrab-2.4.0-build-package-reviewed(1).zip"
 
-          test -s "$PACKAGE"
+          if [ ! -s "$PACKAGE" ]; then
+            echo "ERROR: Source package not found."
+            exit 1
+          fi
+
           unzip -tq "$PACKAGE"
 
           mkdir -p package-files build-source
@@ -61,9 +65,10 @@ jobs:
 
           find_project() {
             local BASE="$1"
+            local SETTINGS
+            local ROOT
 
             while IFS= read -r -d '' SETTINGS; do
-              local ROOT
               ROOT="$(dirname "$SETTINGS")"
 
               if [ -f "$ROOT/app/build.gradle.kts" ] || \
@@ -110,151 +115,33 @@ jobs:
 
           test -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
 
-      - name: Repair NavigationBar Safely
+      - name: Verify Navigation Source
         shell: bash
         run: |
           set -euo pipefail
 
-          MAIN="$PROJECT_DIR/app/src/main/java/com/alarab/accounting/MainActivity.kt"
-          test -s "$MAIN"
+          MAIN="$(find "$PROJECT_DIR/app/src/main" \
+            -type f -name "MainActivity.kt" -print -quit)"
 
-          python3 - "$MAIN" <<'PY'
-          from pathlib import Path
-          import re
-          import sys
+          if [ -z "$MAIN" ]; then
+            echo "ERROR: MainActivity.kt not found."
+            exit 1
+          fi
 
-          path = Path(sys.argv[1])
-          source = path.read_text(encoding="utf-8")
+          echo "Checking original NavigationBar source."
+          grep -n "NavigationBar(" "$MAIN"
+          grep -n "NavigationBarItem(" "$MAIN"
 
-          pattern = re.compile(
-              r'listOf\s*\(\s*'
-              r'"الرئيسية"\s*,\s*"العمليات"\s*,\s*"الأرصدة"\s*,\s*'
-              r'"مطابقة"\s*,\s*"التقارير"\s*,\s*"الديون"\s*,\s*'
-              r'"النسخ الاحتياطي"\s*'
-              r'\)\s*\.forEachIndexed\s*\{\s*i\s*,\s*label\s*->',
-              re.S
-          )
+          ITEM_COUNT="$(grep -c "NavigationBarItem(" "$MAIN" || true)"
 
-          matches = list(pattern.finditer(source))
+          echo "NavigationBarItem count: $ITEM_COUNT"
 
-          if len(matches) == 0:
-              if source.count("NavigationBarItem(") >= 7:
-                  print("Navigation already contains seven items; no patch needed.")
-                  raise SystemExit(0)
-              raise SystemExit("ERROR: Navigation structure is not recognized.")
+          if [ "$ITEM_COUNT" -lt 7 ]; then
+            echo "ERROR: Expected at least seven navigation items."
+            exit 1
+          fi
 
-          if len(matches) != 1:
-              raise SystemExit("ERROR: Multiple navigation loops detected.")
-
-          match = matches[0]
-          opening = source.find("{", match.start(), match.end())
-
-          if opening < 0:
-              raise SystemExit("ERROR: Navigation loop opening brace not found.")
-
-          depth = 0
-          state = "code"
-          escaped = False
-          closing = -1
-          i = opening
-
-          while i < len(source):
-              ch = source[i]
-              nxt = source[i + 1] if i + 1 < len(source) else ""
-
-              if state == "string":
-                  if escaped:
-                      escaped = False
-                  elif ch == "\\":
-                      escaped = True
-                  elif ch == '"':
-                      state = "code"
-
-              elif state == "char":
-                  if escaped:
-                      escaped = False
-                  elif ch == "\\":
-                      escaped = True
-                  elif ch == "'":
-                      state = "code"
-
-              elif state == "line_comment":
-                  if ch == "\n":
-                      state = "code"
-
-              elif state == "block_comment":
-                  if ch == "*" and nxt == "/":
-                      state = "code"
-                      i += 1
-
-              else:
-                  if ch == "/" and nxt == "/":
-                      state = "line_comment"
-                      i += 1
-                  elif ch == "/" and nxt == "*":
-                      state = "block_comment"
-                      i += 1
-                  elif ch == '"':
-                      state = "string"
-                  elif ch == "'":
-                      state = "char"
-                  elif ch == "{":
-                      depth += 1
-                  elif ch == "}":
-                      depth -= 1
-                      if depth == 0:
-                          closing = i
-                          break
-
-              i += 1
-
-          if closing < 0:
-              raise SystemExit("ERROR: Navigation loop closing brace not found.")
-
-          labels = [
-              ("الرئيسية", "Home"),
-              ("العمليات", "ReceiptLong"),
-              ("الأرصدة", "AccountBalance"),
-              ("مطابقة", "SyncAlt"),
-              ("التقارير", "Assessment"),
-              ("الديون", "Assessment"),
-              ("النسخ الاحتياطي", "Cloud")
-          ]
-
-          items = []
-
-          for label, icon in labels:
-              items.append(f'''
-                  NavigationBarItem(
-                      selected = selected == "{label}",
-                      onClick = {{ selected = "{label}" }},
-                      icon = {{ Icon(Icons.Default.{icon}, contentDescription = "{label}") }},
-                      label = {{
-                          Text(
-                              "{label}",
-                              fontWeight = if (selected == "{label}")
-                                  FontWeight.Bold else FontWeight.Medium
-                          )
-                      }},
-                      colors = NavigationBarItemDefaults.colors(
-                          selectedIconColor = Color(0xFF101B2D),
-                          selectedTextColor = Color(0xFFE2B65C),
-                          indicatorColor = Color(0xFFE2B65C),
-                          unselectedIconColor = Color(0xFFB7C5D8),
-                          unselectedTextColor = Color(0xFFB7C5D8)
-                      )
-                  )
-              '''.strip())
-
-          replacement = "\n".join(items)
-          updated = source[:match.start()] + replacement + source[closing + 1:]
-
-          if updated.count("NavigationBarItem(") < 7:
-              raise SystemExit("ERROR: Navigation verification failed.")
-
-          path.write_text(updated, encoding="utf-8")
-          print("SUCCESS: NavigationBar now contains seven direct items.")
-          PY
+          echo "Navigation source verified. No source modification required."
 
       - name: Configure JVM 17
         shell: bash
