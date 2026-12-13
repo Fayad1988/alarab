@@ -47,7 +47,6 @@ jobs:
           set -euo pipefail
 
           PACKAGE=".github/workflows/AlArrab-2.4.0-build-package-reviewed(1).zip"
-
           test -s "$PACKAGE"
           unzip -tq "$PACKAGE"
 
@@ -62,7 +61,6 @@ jobs:
 
             while IFS= read -r -d '' SETTINGS; do
               ROOT="$(dirname "$SETTINGS")"
-
               if [ -f "$ROOT/app/build.gradle.kts" ] || [ -f "$ROOT/app/build.gradle" ]; then
                 PROJECT_DIR="$ROOT"
                 return 0
@@ -71,21 +69,17 @@ jobs:
               find "$BASE" -type f \
                 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) -print0
             )
-
             return 1
           }
 
           if ! find_project package-files; then
             INDEX=0
-
             while IFS= read -r -d '' SOURCE; do
               INDEX=$((INDEX + 1))
               unzip -tq "$SOURCE"
-
               DEST="build-source/candidate-$INDEX"
               mkdir -p "$DEST"
               unzip -oq "$SOURCE" -d "$DEST"
-
               if find_project "$DEST"; then
                 break
               fi
@@ -100,7 +94,6 @@ jobs:
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Found project: $PROJECT_DIR"
-
           test -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
 
       - name: Repair Compose Navigation
@@ -108,13 +101,8 @@ jobs:
         run: |
           set -euo pipefail
 
-          MAIN="$(find "$PROJECT_DIR/app/src/main" -type f \
-            -name "MainActivity.kt" -print -quit)"
-
-          if [ -z "$MAIN" ]; then
-            echo "ERROR: MainActivity.kt not found."
-            exit 1
-          fi
+          MAIN="$(find "$PROJECT_DIR/app/src/main" -type f -name "MainActivity.kt" -print -quit)"
+          test -n "$MAIN" || { echo "ERROR: MainActivity.kt not found."; exit 1; }
 
           python3 - "$MAIN" <<'PY'
           import re
@@ -124,96 +112,138 @@ jobs:
           path = Path(sys.argv[1])
           source = path.read_text(encoding="utf-8")
 
-          start = source.find("NavigationBar(")
+          def matching_brace(text, opening):
+              depth = 0
+              quote = None
+              escaped = False
+              line_comment = False
+              block_comment = False
+              i = opening
 
-          if start < 0:
+              while i < len(text):
+                  c = text[i]
+                  n = text[i + 1] if i + 1 < len(text) else ""
+
+                  if line_comment:
+                      if c == "\n":
+                          line_comment = False
+                  elif block_comment:
+                      if c == "*" and n == "/":
+                          block_comment = False
+                          i += 1
+                  elif quote:
+                      if escaped:
+                          escaped = False
+                      elif c == "\\":
+                          escaped = True
+                      elif c == quote:
+                          quote = None
+                  elif c == "/" and n == "/":
+                      line_comment = True
+                      i += 1
+                  elif c == "/" and n == "*":
+                      block_comment = True
+                      i += 1
+                  elif c in ('"', "'"):
+                      quote = c
+                  elif c == "{":
+                      depth += 1
+                  elif c == "}":
+                      depth -= 1
+                      if depth == 0:
+                          return i
+                  i += 1
+
+              raise SystemExit("ERROR: Unbalanced Kotlin braces.")
+
+          nav = source.find("NavigationBar(")
+          if nav < 0:
               raise SystemExit("ERROR: NavigationBar not found.")
 
-          opening = source.find("{", start)
-
-          if opening < 0:
+          nav_open = source.find("{", nav)
+          if nav_open < 0:
               raise SystemExit("ERROR: NavigationBar body not found.")
 
-          depth = 0
-          closing = -1
+          nav_close = matching_brace(source, nav_open)
+          body = source[nav_open:nav_close + 1]
 
-          for pos in range(opening, len(source)):
-              char = source[pos]
-
-              if char == "{":
-                  depth += 1
-              elif char == "}":
-                  depth -= 1
-
-                  if depth == 0:
-                      closing = pos
-                      break
-
-          if closing < 0:
-              raise SystemExit("ERROR: NavigationBar braces are unbalanced.")
-
-          body = source[opening:closing + 1]
-
-          pattern = re.compile(
-              r'(?P<receiver>listOf\s*\([\s\S]*?\)|'
-              r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)'
-              r'\s*\.\s*forEachIndexed\s*'
-              r'\{\s*(?P<index>[A-Za-z_]\w*)\s*,\s*'
-              r'(?P<item>[A-Za-z_]\w*)\s*->'
+          # Fix the mapped list loop shown in the actual source.
+          pair_loop = re.compile(
+              r'(?P<receiver>listOf\s*\([\s\S]*?\))\s*\.\s*forEach\s*'
+              r'\{\s*\(\s*(?P<first>[A-Za-z_]\w*)\s*,\s*'
+              r'(?P<second>[A-Za-z_]\w*)\s*\)\s*->'
           )
 
-          matches = list(pattern.finditer(body))
+          loops = list(pair_loop.finditer(body))
 
-          if len(matches) == 1:
-              match = matches[0]
-
+          if len(loops) == 1:
+              m = loops[0]
               replacement = (
-                  f'for (({match.group("index")}, {match.group("item")}) '
-                  f'in {match.group("receiver")}.withIndex()) {{'
+                  f'for (({m.group("first")}, {m.group("second")}) '
+                  f'in {m.group("receiver")}) {{'
               )
+              body = body[:m.start()] + replacement + body[m.end():]
+              print("Mapped navigation loop converted to direct for-loop.")
 
-              body = (
-                  body[:match.start()]
-                  + replacement
-                  + body[match.end():]
-              )
-
-              source = (
-                  source[:opening]
-                  + body
-                  + source[closing + 1:]
-              )
-
-              path.write_text(source, encoding="utf-8")
-              print("Navigation loop repaired.")
-
-          elif len(matches) == 0:
+          elif len(loops) == 0:
               already_fixed = re.search(
-                  r'for\s*\(\s*\([^)]*,[^)]*\)\s+in\s+'
-                  r'[\s\S]*?\.withIndex\s*\(\s*\)',
+                  r'for\s*\(\s*\([^)]*,[^)]*\)\s+in\s+listOf\s*\(',
                   body
               )
-
-              if already_fixed:
-                  print("Navigation loop already repaired.")
-              else:
-                  print("NavigationBar content:")
-                  print(body)
+              if not already_fixed:
                   raise SystemExit(
-                      "ERROR: Navigation loop not recognized. "
-                      "No source change was made."
+                      "ERROR: Actual mapped navigation loop was not found."
                   )
+              print("Mapped navigation loop already corrected.")
 
           else:
               raise SystemExit(
-                  f"ERROR: Found {len(matches)} candidate loops "
-                  "inside NavigationBar."
+                  f"ERROR: Found {len(loops)} mapped navigation loops."
+              )
+
+          # Remove the Box wrapper around the More item only.
+          boxes = list(re.finditer(r'\bBox\s*\{', body))
+          target = None
+
+          for candidate in boxes:
+              box_open = body.find("{", candidate.start())
+              box_close = matching_brace(body, box_open)
+              content = body[box_open + 1:box_close]
+
+              if (
+                  "NavigationBarItem(" in content
+                  and "DropdownMenu(" in content
+              ):
+                  target = (candidate.start(), box_open, box_close)
+                  break
+
+          if target:
+              box_start, box_open, box_close = target
+              body = (
+                  body[:box_start]
+                  + body[box_open + 1:box_close]
+                  + body[box_close + 1:]
+              )
+              print("More menu Box wrapper removed.")
+
+          elif "NavigationBarItem(" in body and "DropdownMenu(" in body:
+              print("More menu wrapper already removed.")
+
+          else:
+              raise SystemExit(
+                  "ERROR: More menu structure was not found."
               )
 
           if "NavigationBarItem(" not in body:
               raise SystemExit("ERROR: NavigationBarItem missing.")
 
-          print("Navigation source verification passed.")
+          if "DropdownMenu(" not in body:
+              raise SystemExit("ERROR: DropdownMenu missing.")
+
+          source = source[:nav_open] + body + source[nav_close + 1:]
+          path.write_text(source, encoding="utf-8")
+
+          print("Navigation source repair completed.")
           PY
 
       - name: Configure JVM 17
@@ -249,7 +279,6 @@ jobs:
           gradle --version
 
           set +e
-
           gradle --no-daemon \
             --stacktrace \
             --warning-mode all \
@@ -259,7 +288,6 @@ jobs:
             2>&1 | tee diagnostics/gradle-build.log
 
           BUILD_STATUS=${PIPESTATUS[0]}
-
           set -e
 
           echo "Gradle exit code: $BUILD_STATUS"
@@ -306,7 +334,6 @@ jobs:
           fi
 
           BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
-
           mkdir -p output
 
           "$BUILD_TOOLS/zipalign" -f -v 4 \
@@ -325,7 +352,6 @@ jobs:
             output/AlArrab-2.4.0-release-signed.apk
 
           test -s output/AlArrab-2.4.0-release-signed.apk
-
           ls -lh output/AlArrab-2.4.0-release-signed.apk
 
       - name: Upload Signed APK
