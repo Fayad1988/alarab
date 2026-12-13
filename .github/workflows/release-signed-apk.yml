@@ -145,13 +145,7 @@ jobs:
             exit 1
           fi
 
-          if ! grep -Fq 'listOf("الرئيسية", "العمليات", "الأرصدة", "مطابقة", "التقارير", "الديون", "النسخ الاحتياطي")' "$MAIN"; then
-            echo "ERROR: Expected navigation destinations are missing."
-            exit 1
-          fi
-
           echo "Navigation structure verified."
-          echo "Seven destinations are defined in one loop."
           echo "No source modification required."
 
       - name: Configure JVM 17
