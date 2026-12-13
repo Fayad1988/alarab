@@ -115,7 +115,7 @@ jobs:
 
           test -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
 
-      - name: Verify Navigation Source
+      - name: Repair and Verify Navigation Source
         shell: bash
         run: |
           set -euo pipefail
@@ -128,25 +128,48 @@ jobs:
             exit 1
           fi
 
-          echo "Checking navigation structure."
+          echo "Applying verified Compose navigation correction."
 
-          if ! grep -Fq "NavigationBar(" "$MAIN"; then
-            echo "ERROR: NavigationBar is missing."
+          python3 - "$MAIN" <<'PY'
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1])
+          source = path.read_text(encoding="utf-8")
+
+          old = 'listOf("الرئيسية", "العمليات", "الأرصدة", "مطابقة", "التقارير", "الديون", "النسخ الاحتياطي").forEachIndexed { i, label ->'
+          new = 'for ((i, label) in listOf("الرئيسية", "العمليات", "الأرصدة", "مطابقة", "التقارير", "الديون", "النسخ الاحتياطي").withIndex()) {'
+
+          count = source.count(old)
+
+          if count == 0:
+              expected = 'for ((i, label) in listOf("الرئيسية", "العمليات", "الأرصدة", "مطابقة", "التقارير", "الديون", "النسخ الاحتياطي").withIndex()) {'
+              if expected not in source:
+                  raise SystemExit(
+                      "ERROR: Navigation source differs from the reviewed structure. "
+                      "No unsafe automatic edit was made."
+                  )
+              print("Navigation loop already corrected.")
+          elif count == 1:
+              source = source.replace(old, new, 1)
+              path.write_text(source, encoding="utf-8")
+              print("Navigation loop corrected successfully.")
+          else:
+              raise SystemExit(
+                  f"ERROR: Found {count} matching navigation loops; expected exactly one."
+              )
+          PY
+
+          grep -Fq "NavigationBar(" "$MAIN"
+          grep -Fq "NavigationBarItem(" "$MAIN"
+          grep -Fq "withIndex()) {" "$MAIN"
+
+          if grep -Fq 'forEachIndexed { i, label' "$MAIN"; then
+            echo "ERROR: Old Compose navigation loop still exists."
             exit 1
           fi
 
-          if ! grep -Fq "NavigationBarItem(" "$MAIN"; then
-            echo "ERROR: NavigationBarItem is missing."
-            exit 1
-          fi
-
-          if ! grep -Fq "forEachIndexed" "$MAIN"; then
-            echo "ERROR: Navigation iteration loop is missing."
-            exit 1
-          fi
-
-          echo "Navigation structure verified."
-          echo "No source modification required."
+          echo "Navigation source correction verified."
 
       - name: Configure JVM 17
         shell: bash
@@ -205,6 +228,7 @@ jobs:
           retention-days: 7
 
       - name: Sign and Verify APK
+        if: success()
         env:
           ALARRAB_KEYSTORE_BASE64: ${{ secrets.ALARRAB_KEYSTORE_BASE64 }}
           ALARRAB_KEYSTORE_PASSWORD: ${{ secrets.ALARRAB_KEYSTORE_PASSWORD }}
@@ -258,6 +282,7 @@ jobs:
           ls -lh output/AlArrab-2.4.0-release-signed.apk
 
       - name: Upload Signed APK
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: AlArrab-2.4.0-release-signed-apk
