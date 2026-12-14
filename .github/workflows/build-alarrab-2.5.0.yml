@@ -59,59 +59,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 - "$PROJECT_DIR/app/src/main/java/com/alarab/accounting/MainActivity.kt" <<'PY'
-          from pathlib import Path
-          import sys
-          p = Path(sys.argv[1])
-          s = p.read_text()
-          if 'var showMoreMenu by remember { mutableStateOf(false) }' not in s:
-              s = s.replace(
-                  '    var showTopMenu by remember { mutableStateOf(false) }',
-                  '    var showTopMenu by remember { mutableStateOf(false) }\n    var showMoreMenu by remember { mutableStateOf(false) }',
-                  1
-              )
-          start = s.index('            bottomBar = {')
-          end = s.index('        ) { padding ->', start)
-          replacement = '''            bottomBar = {
-                Box {
-                    NavigationBar(containerColor = Color(0xFF142238), contentColor = Color(0xFFE2B65C), tonalElevation = 8.dp) {
-                        listOf("الرئيسية", "العمليات", "الأرصدة", "المزيد").forEachIndexed { i, label ->
-                            val icon = when (i) {
-                                0 -> Icons.Default.Home
-                                1 -> Icons.Default.ReceiptLong
-                                2 -> Icons.Default.AccountBalance
-                                else -> Icons.Default.MoreVert
-                            }
-                            NavigationBarItem(
-                                selected = if (label == "المزيد") selected !in setOf("الرئيسية", "العمليات", "الأرصدة") else selected == label,
-                                onClick = { if (label == "المزيد") showMoreMenu = true else selected = label },
-                                icon = { Icon(icon, contentDescription = label) },
-                                label = { Text(label, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = Color(0xFF101B2D),
-                                    selectedTextColor = Color(0xFFE2B65C),
-                                    indicatorColor = Color(0xFFE2B65C),
-                                    unselectedIconColor = Color(0xFFB7C5D8),
-                                    unselectedTextColor = Color(0xFFB7C5D8)
-                                )
-                            )
-                        }
-                    }
-                    DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
-                        listOf("مطابقة", "التقارير", "الديون", "المصروفات", "النسخ الاحتياطي", "الإعدادات").forEach { destination ->
-                            DropdownMenuItem(
-                                text = { Text(destination, maxLines = 1) },
-                                onClick = { showMoreMenu = false; selected = destination }
-                            )
-                        }
-                    }
-                }
-            }
-'''
-          s = s[:start] + replacement + s[end:]
-          p.write_text(s)
-          print("Compact navigation patch applied.")
-          PY
+          python3 tools/patch_navigation.py "$PROJECT_DIR/app/src/main/java/com/alarab/accounting/MainActivity.kt"
 
       - name: Set up Java 17
         uses: actions/setup-java@v5
