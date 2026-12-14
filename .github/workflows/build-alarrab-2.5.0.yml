@@ -80,6 +80,34 @@ jobs:
           set -euo pipefail
           gzip --decompress --stdout tools/patch_debt_periods.py.gz > "$RUNNER_TEMP/patch_debt_periods.py"
           python3 "$RUNNER_TEMP/patch_debt_periods.py" "$PROJECT_DIR"
+          python3 - "$PROJECT_DIR" <<'PY'
+          from pathlib import Path
+          import sys
+          root = Path(sys.argv[1])
+          main = root / "app/src/main/java/com/alarab/accounting/MainActivity.kt"
+          s = main.read_text()
+          if "private fun arabicDebtMovementType(" not in s:
+              helper = """private fun arabicDebtMovementType(value: String): String = when {
+                  value == "CUSTOMER_INVOICE" -> "فاتورة آجلة"
+                  value == "CUSTOMER_COLLECTION" -> "قبض دفعة من الزبون"
+                  value == "FX_CUSTOMER_COLLECTION" -> "قبض دفعة بالدولار"
+                  value.startsWith("REVERSAL_") -> "قيد عكسي / إلغاء"
+                  else -> "حركة على حساب الزبون"
+              }
+
+          """
+              marker = "private fun xmlEscape(value: String): String ="
+              if marker not in s:
+                  raise SystemExit("Arabic debt label insertion point missing")
+              s = s.replace(marker, helper + marker, 1)
+          q = root / "app/src/main/java/com/alarab/accounting/accounting/AccountingQueries.kt"
+          qs = q.read_text()
+          qs = qs.replace("if (search.isNotBlank() && !name.contains(search, true)) continue", "")
+          qs = qs.replace("if (phone.isNotBlank() && search.isNotBlank() && !phone.contains(search, true)) continue",
+                          "if (search.isNotBlank() && !name.contains(search, true) && !phone.contains(search, true)) continue")
+          q.write_text(qs)
+          main.write_text(s)
+          PY
           grep -q 'fun customerDebtStatement' "$PROJECT_DIR/app/src/main/java/com/alarab/accounting/accounting/AccountingQueries.kt"
           grep -q 'fun debtCustomersBetween' "$PROJECT_DIR/app/src/main/java/com/alarab/accounting/accounting/AccountingQueries.kt"
           grep -q 'تطبيق الفترة' "$PROJECT_DIR/app/src/main/java/com/alarab/accounting/MainActivity.kt"
