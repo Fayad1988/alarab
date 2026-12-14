@@ -2,6 +2,9 @@ name: Export AlArrab 2.5.0 Source For Review
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/export-source-review.yml'
 
 permissions:
   contents: read
@@ -26,21 +29,16 @@ jobs:
           test -f "$PROJECT/settings.gradle.kts"
           test -f "$PROJECT/app/build.gradle.kts"
           test -f "$PROJECT/app/src/main/java/com/alarab/accounting/MainActivity.kt"
-          mkdir -p review-files
-          cp -a "$PROJECT/app/src/main" review-files/
-          cp "$PROJECT/app/build.gradle.kts" review-files/
-          cp "$PROJECT/build.gradle.kts" review-files/ 2>/dev/null || true
-          cp "$PROJECT/settings.gradle.kts" review-files/
-          cp "$PROJECT/gradle.properties" review-files/ 2>/dev/null || true
-          find "$PROJECT" -type f \( -name '*.kt' -o -name '*.xml' -o -name '*.gradle' -o -name '*.gradle.kts' \) -print | sort > review-files/source-file-list.txt
-          (cd review-files && zip -qr ../AlArrab-2.5.0-source-review.zip .)
-          test -s AlArrab-2.5.0-source-review.zip
-          ls -lh AlArrab-2.5.0-source-review.zip
+          cp -a "$PROJECT" AlArrab-2.5.0-complete-source
+          find "$PROJECT" -type f | sort > AlArrab-2.5.0-complete-source/source-file-list.txt
+          (cd AlArrab-2.5.0-complete-source && zip -qr ../AlArrab-2.5.0-complete-source.zip .)
+          test -s AlArrab-2.5.0-complete-source.zip
+          ls -lh AlArrab-2.5.0-complete-source.zip
 
       - name: Upload exact source review package
         uses: actions/upload-artifact@v4
         with:
-          name: AlArrab-2.5.0-source-review
-          path: AlArrab-2.5.0-source-review.zip
+          name: AlArrab-2.5.0-complete-source
+          path: AlArrab-2.5.0-complete-source.zip
           if-no-files-found: error
           retention-days: 7
