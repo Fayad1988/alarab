@@ -1,4 +1,4 @@
-name: Export AlArrab Source For Debt Screens
+name: Export AlArrab 2.5.0 Source For Review
 
 on:
   workflow_dispatch:
@@ -13,30 +13,34 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract exact app source
+      - name: Extract exact 2.5.0 source
+        shell: bash
         run: |
           set -euo pipefail
-          mkdir -p package-files source-review
-          unzip -q "AlArrab-2.3.1-dashboard-build-package.zip" -d package-files
-          SOURCE_ZIP="$(find package-files -type f -name 'AlArrab-source-2.3.1-dashboard.zip' -print -quit)"
-          test -n "$SOURCE_ZIP"
-          unzip -q "$SOURCE_ZIP" -d source-review
-          APP="$(find source-review -type f -name MainActivity.kt -print -quit)"
-          test -n "$APP"
-          PROJECT="$(dirname "$(dirname "$(dirname "$(dirname "$APP")")")")"
-          echo "Located MainActivity: $APP"
+          PACKAGE="AlArrab-source-2.5.0-usd-debt.zip"
+          test -s "$PACKAGE"
+          unzip -tq "$PACKAGE"
+          mkdir -p source-review
+          unzip -oq "$PACKAGE" -d source-review
+          PROJECT="source-review/project"
+          test -f "$PROJECT/settings.gradle.kts"
+          test -f "$PROJECT/app/build.gradle.kts"
+          test -f "$PROJECT/app/src/main/java/com/alarab/accounting/MainActivity.kt"
           mkdir -p review-files
-          cp "$APP" review-files/MainActivity.kt
-          find "$(dirname "$APP")" -type f -name '*.kt' -exec cp --parents {} review-files/ \;
-          find "$PROJECT" -maxdepth 3 -type f \( -name '*.gradle' -o -name '*.gradle.kts' -o -name 'gradle.properties' \) -exec cp --parents {} review-files/ \;
-          (cd review-files && zip -qr ../AlArrab-source-review.zip .)
-          test -s AlArrab-source-review.zip
-          ls -lh AlArrab-source-review.zip
+          cp -a "$PROJECT/app/src/main" review-files/
+          cp "$PROJECT/app/build.gradle.kts" review-files/
+          cp "$PROJECT/build.gradle.kts" review-files/ 2>/dev/null || true
+          cp "$PROJECT/settings.gradle.kts" review-files/
+          cp "$PROJECT/gradle.properties" review-files/ 2>/dev/null || true
+          find "$PROJECT" -type f \( -name '*.kt' -o -name '*.xml' -o -name '*.gradle' -o -name '*.gradle.kts' \) -print | sort > review-files/source-file-list.txt
+          (cd review-files && zip -qr ../AlArrab-2.5.0-source-review.zip .)
+          test -s AlArrab-2.5.0-source-review.zip
+          ls -lh AlArrab-2.5.0-source-review.zip
 
       - name: Upload exact source review package
         uses: actions/upload-artifact@v4
         with:
-          name: AlArrab-source-review-for-debt-screens
-          path: AlArrab-source-review.zip
+          name: AlArrab-2.5.0-source-review
+          path: AlArrab-2.5.0-source-review.zip
           if-no-files-found: error
           retention-days: 7
