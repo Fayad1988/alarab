@@ -77,7 +77,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          base64 --decode tools/patch_debt_periods.py.gz | gzip --decompress > "$RUNNER_TEMP/patch_debt_periods.py"
+          gzip --decompress --stdout tools/patch_debt_periods.py.gz > "$RUNNER_TEMP/patch_debt_periods.py"
           python3 "$RUNNER_TEMP/patch_debt_periods.py" "$PROJECT_DIR"
           grep -q 'fun customerDebtStatement' "$PROJECT_DIR/app/src/main/java/com/alarab/accounting/accounting/AccountingQueries.kt"
           grep -q 'fun debtCustomersBetween' "$PROJECT_DIR/app/src/main/java/com/alarab/accounting/accounting/AccountingQueries.kt"
