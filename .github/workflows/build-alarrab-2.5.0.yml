@@ -5,6 +5,7 @@ on:
   push:
     paths:
       - '.github/workflows/build-alarrab-2.5.0.yml'
+      - 'tools/patch_debt_periods.py.gz'
 
 permissions:
   contents: read
