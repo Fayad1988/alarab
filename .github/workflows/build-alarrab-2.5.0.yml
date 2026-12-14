@@ -137,14 +137,14 @@ jobs:
             --out output/AlArrab-2.5.1-release-signed.apk \
             output/AlArrab-aligned.apk
 
-          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs output/AlArrab-2.5.0-release-signed.apk
-          test -s output/AlArrab-2.5.0-release-signed.apk
-          ls -lh output/AlArrab-2.5.0-release-signed.apk
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs output/AlArrab-2.5.1-release-signed.apk
+          test -s output/AlArrab-2.5.1-release-signed.apk
+          ls -lh output/AlArrab-2.5.1-release-signed.apk
 
       - name: Upload signed APK
         uses: actions/upload-artifact@v4
         with:
           name: AlArrab-2.5.1-release-signed-apk
-          path: output/AlArrab-2.5.0-release-signed.apk
+          path: output/AlArrab-2.5.1-release-signed.apk
           if-no-files-found: error
           retention-days: 30
