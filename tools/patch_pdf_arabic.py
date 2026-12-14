@@ -2,137 +2,153 @@ from pathlib import Path
 import sys
 
 main = Path(sys.argv[1])
-s = main.read_text()
+s = main.read_text(encoding="utf-8")
 
-# Remove technical English identifiers from the exported report.
-s = s.replace('add("\${it.accountName} [\${it.accountId}]: \${it.balance} \${if (it.currency == CurrencyCode.USD) "USD" else "ل.س جديدة"}")',
-              'add("\${it.accountName}: \${it.balance} \${if (it.currency == CurrencyCode.USD) "دولار" else "ليرة سورية جديدة"}")')
-s = s.replace('funding.forEach { add("\${it.accountId}: رصيد \${it.interfaceCredited}، نقد \${it.cashPaid} ل.س") }',
-              'funding.forEach { add("\${arabicAccountName(it.accountId)}: رصيد مضاف \${it.interfaceCredited}، مبلغ مدفوع نقداً \${it.cashPaid} ليرة") }')
-s = s.replace('add("\${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(java.util.Date(row.timestamp))} | \${row.type} | \${row.customerName} | \${row.description} | \${row.amount} ل.س | \${row.status}")',
-              'add("\${java.text.SimpleDateFormat("yyyy/MM/dd - HH:mm", java.util.Locale("ar")).format(java.util.Date(row.timestamp))} | \${arabicTransactionType(row.type)} | \${row.customerName} | \${row.description} | \${row.amount} ليرة سورية | \${arabicStatus(row.status)}")')
-s = s.replace('add("رقم المستند | التاريخ | البيان | نوع الحركة | مدين | دائن | الرصيد المتبقي")',
-              'add("رقم المستند | التاريخ | البيان | نوع الحركة | المبلغ المدين | المبلغ الدائن | الرصيد المتبقي")')
-s = s.replace('ledger.forEach { add("\${it.documentNumber} | \${dateFormat.format(java.util.Date(it.timestamp))} | \${it.description} | \${it.transactionType} | \${it.debit} | \${it.credit} | \${it.runningBalance}") }',
-              'ledger.forEach { add("رقم المستند: \${it.documentNumber} | التاريخ: \${dateFormat.format(java.util.Date(it.timestamp))} | البيان: \${it.description} | الحركة: \${arabicTransactionType(it.transactionType)} | مدين: \${it.debit} ليرة | دائن: \${it.credit} ليرة | الرصيد: \${it.runningBalance} ليرة") }')
+old_rows = 'ledger.forEach { add("${it.documentNumber} | ${dateFormat.format(java.util.Date(it.timestamp))} | ${it.description} | ${it.transactionType} | ${it.debit} | ${it.credit} | ${it.runningBalance}") }'
+new_rows = 'ledger.forEach { add("${it.documentNumber} | ${dateFormat.format(java.util.Date(it.timestamp))} | ${it.description} | ${arabicDebtMovementType(it.transactionType)} | ${it.debit} | ${it.credit} | ${it.runningBalance}") }'
+s = s.replace('رقم المستند | التاريخ | البيان | نوع الحركة | مدين | دائن | الرصيد المتبقي',
+              'رقم المستند | التاريخ والساعة | البيان | نوع الحركة | المبلغ المدين | المبلغ الدائن | الرصيد المتبقي')
+s = s.replace(old_rows, new_rows)
 
-start = s.find('private fun writeReportPdf(context: Context, uri: Uri, lines: List<String>) {')
-end = s.find('\n@Composable\nprivate fun ChoiceField', start)
-if start < 0 or end < 0:
-    raise SystemExit("Could not locate PDF writer")
+old_launcher = '''    val pdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+        if (uri != null) scope.launch { val result=withContext(Dispatchers.IO){runCatching{writeReportPdf(context,uri,exportLines)}}; status=if(result.isSuccess) "تم حفظ كشف الديون PDF" else "تعذر تصدير PDF: ${result.exceptionOrNull()?.message}" }
+    }
+'''
+new_launcher = '''    val pdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+        if (uri != null) scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (selected.isBlank()) writeReportPdf(context, uri, exportLines)
+                    else writeDebtLedgerPdf(context, uri, selected, ledger)
+                }
+            }
+            status = if (result.isSuccess) "تم حفظ كشف الديون PDF" else "تعذر تصدير PDF: ${result.exceptionOrNull()?.message}"
+        }
+    }
+'''
+if old_launcher not in s:
+    raise SystemExit("PDF launcher source mismatch; refusing unsafe edit")
+s = s.replace(old_launcher, new_launcher, 1)
 
-replacement = r'''
-private fun arabicTransactionType(value: String): String = when (value.uppercase()) {
+marker = "private fun xmlEscape(value: String): String = value"
+if "private fun writeDebtLedgerPdf(" not in s:
+    helper = r'''private fun arabicDebtMovementType(value: String): String = when (value.trim().uppercase().replace(' ', '_').replace('-', '_')) {
     "CUSTOMER_INVOICE" -> "فاتورة آجلة"
-    "CUSTOMER_COLLECTION" -> "قبض دفعة من زبون"
+    "CUSTOMER_COLLECTION" -> "قبض دفعة من الزبون"
     "FX_CUSTOMER_COLLECTION" -> "قبض دفعة بالدولار"
-    "DAILY_EXPENSE" -> "مصروف يومي"
-    "INTERFACE_FUNDING" -> "تغذية واجهة"
-    "SHAM_CASH_TRANSFER" -> "حوالة شام كاش"
-    "INTERNET_PAYMENT" -> "تسديد فاتورة إنترنت"
-    "SIRITEL_PAYMENT" -> "تسديد سيريتل"
-    "MTN_PAYMENT" -> "تسديد إم تي إن"
-    "GOVERNMENT_BILL" -> "تسديد فاتورة حكومية"
-    "SALE" -> "مبيعات"
-    "PURCHASE" -> "مشتريات"
-    else -> "حركة مالية"
+    else -> if (value.startsWith("REVERSAL_")) "قيد عكسي / إلغاء" else "حركة على حساب الزبون"
 }
 
-private fun arabicStatus(value: String): String = when (value.uppercase()) {
-    "POSTED" -> "مثبتة"
-    "REVERSED" -> "ملغاة بقيد عكسي"
-    "PENDING" -> "قيد الانتظار"
-    else -> "مسجلة"
-}
-
-private fun arabicAccountName(value: String): String = when (value.uppercase()) {
-    "SHAM_FAYAD" -> "محفظة شام كاش فياض"
-    "SHAM_KHALED" -> "محفظة شام كاش خالد"
-    "CASH_SYP" -> "الصندوق النقدي"
-    "CASH_USD" -> "صندوق الدولار"
-    else -> "واجهة دفع"
-}
-
-/** تقرير عربي واضح باتجاه RTL مع عناوين وأقسام وبطاقات تفاصيل قابلة للقراءة. */
-private fun writeReportPdf(context: Context, uri: Uri, lines: List<String>) {
-    val document = PdfDocument()
-    val pageWidth = 595
-    val pageHeight = 842
-    val margin = 38f
-    val contentWidth = (pageWidth - margin * 2).toInt()
-    val navy = android.graphics.Color.rgb(24, 49, 83)
-    val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 12.5f; color = android.graphics.Color.rgb(35, 42, 52) }
-    val sectionPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 14f; color = navy; isFakeBoldText = true }
+/** Arabic RTL customer debt statement; each row uses its own stored transaction timestamp. */
+private fun writeDebtLedgerPdf(context: Context, uri: Uri, customerName: String, entries: List<DebtLedgerEntry>) {
+    val pageWidth = 842
+    val pageHeight = 595
+    val margin = 26f
+    val tableWidth = pageWidth - margin * 2
+    val widths = floatArrayOf(95f, 80f, 80f, 115f, 165f, 150f, 105f)
+    require(widths.sum() <= tableWidth + 0.5f) { "عرض أعمدة الكشف غير صحيح" }
+    val doc = PdfDocument()
+    val headerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE; textSize = 10.5f; isFakeBoldText = true }
+    val cellPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(30, 39, 52); textSize = 10.5f }
+    val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(24, 49, 83); textSize = 19f; isFakeBoldText = true }
+    val metaPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(55, 65, 81); textSize = 11.5f }
+    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(205, 214, 226); style = Paint.Style.STROKE; strokeWidth = 0.8f }
+    val headFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(24, 49, 83) }
+    val altFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(242, 246, 250) }
+    val whiteFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE }
+    val dateFormat = java.text.SimpleDateFormat("yyyy/MM/dd  HH:mm", java.util.Locale("ar"))
     var pageNumber = 0
     var page: PdfDocument.Page? = null
     var canvas: android.graphics.Canvas? = null
     var y = 0f
 
-    fun footer() {
-        canvas?.drawText("صفحة $pageNumber", pageWidth - margin, pageHeight - 18f,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 9f; color = android.graphics.Color.GRAY; textAlign = Paint.Align.RIGHT })
+    fun layout(text: String, paint: TextPaint, width: Int): StaticLayout =
+        StaticLayout.Builder.obtain(text, 0, text.length, paint, width.coerceAtLeast(12))
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .setTextDirection(TextDirectionHeuristics.RTL)
+            .setIncludePad(false)
+            .setLineSpacing(2f, 1f)
+            .build()
+
+    fun cell(text: String, x: Float, top: Float, width: Float, height: Float, paint: TextPaint, fill: Paint) {
+        canvas!!.drawRect(x, top, x + width, top + height, fill)
+        canvas!!.drawRect(x, top, x + width, top + height, borderPaint)
+        val textLayout = layout(text, paint, (width - 8f).toInt())
+        canvas!!.save()
+        canvas!!.translate(x + 4f, top + ((height - textLayout.height).coerceAtLeast(0f) / 2f))
+        textLayout.draw(canvas!!)
+        canvas!!.restore()
     }
+
+    fun tableHeader() {
+        val labels = listOf("الرصيد", "الدائن", "المدين", "نوع الحركة", "البيان", "التاريخ والساعة", "رقم المستند")
+        var x = margin
+        labels.forEachIndexed { index, label -> cell(label, x, y, widths[index], 34f, headerPaint, headFill); x += widths[index] }
+        y += 34f
+    }
+
     fun newPage() {
-        if (pageNumber > 0) {
-            footer()
-            document.finishPage(page!!)
+        if (page != null) {
+            canvas!!.drawText("صفحة $pageNumber", pageWidth - margin, pageHeight - 14f,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 9f; color = android.graphics.Color.GRAY; textAlign = Paint.Align.RIGHT })
+            doc.finishPage(page!!)
         }
         pageNumber++
-        page = document.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
+        page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
         canvas = page!!.canvas
         canvas!!.drawColor(android.graphics.Color.WHITE)
-        canvas!!.drawRect(0f, 0f, pageWidth.toFloat(), 82f,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = navy })
-        canvas!!.drawText("نظام العرّاب المحاسبي", pageWidth - margin, 48f,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = android.graphics.Color.WHITE; textSize = 20f
-                typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD)
-                textAlign = Paint.Align.RIGHT
-            })
-        y = 108f
+        val title = layout("كشف حساب الديون", titlePaint, tableWidth.toInt())
+        canvas!!.save(); canvas!!.translate(margin, 20f); title.draw(canvas!!); canvas!!.restore()
+        val customer = layout("اسم الزبون: $customerName", metaPaint, tableWidth.toInt())
+        canvas!!.save(); canvas!!.translate(margin, 52f); customer.draw(canvas!!); canvas!!.restore()
+        val currency = layout("العملة: الليرة السورية الجديدة", metaPaint, tableWidth.toInt())
+        canvas!!.save(); canvas!!.translate(margin, 72f); currency.draw(canvas!!); canvas!!.restore()
+        y = 105f
+        tableHeader()
     }
+
     try {
         newPage()
-        lines.forEachIndexed { index, raw ->
-            val line = raw.trim()
-            if (line.isBlank()) return@forEachIndexed
-            val isSection = index == 0 || line.endsWith(":") || line.startsWith("تقرير") ||
-                line.startsWith("كشف") || line.startsWith("ملخص")
-            if (isSection) {
-                val layout = buildRtlLayout(line, sectionPaint, contentWidth - 20)
-                val h = layout.height + 16f
-                if (y + h + 35f > pageHeight) newPage()
-                canvas!!.drawRoundRect(margin, y - 5f, pageWidth - margin, y + h, 8f, 8f,
-                    Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(239, 243, 248) })
-                canvas!!.save(); canvas!!.translate(margin + 10f, y + 3f)
-                layout.draw(canvas!!); canvas!!.restore()
-                y += h + 8f
-            } else {
-                val cells = line.split('|').map { it.trim() }.filter { it.isNotBlank() }
-                val readable = if (cells.size > 1) cells.joinToString("\n") { "•  $it" } else line
-                val layout = buildRtlLayout(readable, bodyPaint, contentWidth - 18)
-                val h = layout.height + 14f
-                if (y + h + 35f > pageHeight) newPage()
-                canvas!!.drawRoundRect(margin, y - 3f, pageWidth - margin, y + h, 6f, 6f,
-                    Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(250, 251, 253) })
-                canvas!!.save(); canvas!!.translate(margin + 9f, y + 4f)
-                layout.draw(canvas!!); canvas!!.restore()
-                y += h + 5f
+        entries.forEachIndexed { rowIndex, entry ->
+            val cells = listOf(
+                entry.runningBalance.toString(), entry.credit.toString(), entry.debit.toString(),
+                arabicDebtMovementType(entry.transactionType), entry.description.ifBlank { "—" },
+                dateFormat.format(java.util.Date(entry.timestamp)), entry.documentNumber.ifBlank { "—" }
+            )
+            val rowHeight = cells.mapIndexed { i, value -> layout(value, cellPaint, (widths[i] - 8f).toInt()).height }
+                .maxOrNull()?.toFloat()?.coerceAtLeast(30f)?.plus(10f) ?: 40f
+            if (y + rowHeight > pageHeight - 34f) newPage()
+            var x = margin
+            cells.forEachIndexed { i, value ->
+                cell(value, x, y, widths[i], rowHeight, cellPaint, if (rowIndex % 2 == 0) whiteFill else altFill)
+                x += widths[i]
             }
+            y += rowHeight
         }
-        footer()
-        document.finishPage(page!!)
-        context.contentResolver.openOutputStream(uri)?.use { document.writeTo(it) }
-            ?: error("تعذر إنشاء ملف التقرير")
+        val debitTotal = entries.sumOf { it.debit }
+        val creditTotal = entries.sumOf { it.credit }
+        val balance = entries.lastOrNull()?.runningBalance ?: 0L
+        if (y + 70f > pageHeight - 30f) newPage()
+        y += 10f
+        val totals = layout("إجمالي المدين: $debitTotal     إجمالي الدائن: $creditTotal     الرصيد النهائي: $balance ليرة سورية جديدة", titlePaint, tableWidth.toInt())
+        canvas!!.save(); canvas!!.translate(margin, y); totals.draw(canvas!!); canvas!!.restore()
+        canvas!!.drawText("صفحة $pageNumber", pageWidth - margin, pageHeight - 14f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 9f; color = android.graphics.Color.GRAY; textAlign = Paint.Align.RIGHT })
+        doc.finishPage(page!!)
+        context.contentResolver.openOutputStream(uri)?.use { doc.writeTo(it) } ?: error("تعذر إنشاء ملف PDF")
     } finally {
-        document.close()
+        doc.close()
     }
 }
-'''
-s = s[:start] + replacement + s[end:]
-main.write_text(s)
 
-gradle = next(parent / "build.gradle.kts" for parent in main.parents if (parent / "build.gradle.kts").exists())
-g = gradle.read_text().replace('versionCode = 10', 'versionCode = 11').replace('versionName = "2.5.1"', 'versionName = "2.5.2"')
-gradle.write_text(g)
-print("Arabic PDF layout patch applied; version 2.5.2")
+'''
+    s = s.replace(marker, helper + marker, 1)
+
+main.write_text(s, encoding="utf-8")
+gradle = next(parent / "app/build.gradle.kts" for parent in main.parents if (parent / "app/build.gradle.kts").exists())
+g = gradle.read_text(encoding="utf-8")
+import re
+g = re.sub(r'versionCode\s*=\s*\d+', 'versionCode = 12', g, count=1)
+g = re.sub(r'versionName\s*=\s*"[^"]+"', 'versionName = "2.5.3"', g, count=1)
+gradle.write_text(g, encoding="utf-8")
+print("Arabic customer debt PDF table patch applied; version 2.5.3")
