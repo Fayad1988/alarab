@@ -1,4 +1,4 @@
-name: Build and Sign AlArrab 2.5.1
+name: Build and Sign AlArrab 2.5.2
 
 on:
   workflow_dispatch:
@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: alarrab-2.5.1-release
+  group: alarrab-2.5.2-release
   cancel-in-progress: false
 
 jobs:
@@ -67,6 +67,12 @@ jobs:
           set -euo pipefail
           python3 tools/patch_debt_management.py "$PROJECT_DIR"
 
+      - name: Improve Arabic PDF reports
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/patch_pdf_arabic.py "$PROJECT_DIR/app/src/main/java/com/alarab/accounting/MainActivity.kt"
+
       - name: Set up Java 17
         uses: actions/setup-java@v5
         with:
@@ -101,7 +107,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: AlArrab-2.5.1-build-diagnostics
+          name: AlArrab-2.5.2-build-diagnostics
           path: diagnostics/
           if-no-files-found: warn
           retention-days: 7
@@ -134,17 +140,17 @@ jobs:
             --ks-key-alias "$ALARRAB_KEY_ALIAS" \
             --ks-pass env:ALARRAB_KEYSTORE_PASSWORD \
             --key-pass env:ALARRAB_KEY_PASSWORD \
-            --out output/AlArrab-2.5.1-release-signed.apk \
+            --out output/AlArrab-2.5.2-release-signed.apk \
             output/AlArrab-aligned.apk
 
-          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs output/AlArrab-2.5.1-release-signed.apk
-          test -s output/AlArrab-2.5.1-release-signed.apk
-          ls -lh output/AlArrab-2.5.1-release-signed.apk
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs output/AlArrab-2.5.2-release-signed.apk
+          test -s output/AlArrab-2.5.2-release-signed.apk
+          ls -lh output/AlArrab-2.5.2-release-signed.apk
 
       - name: Upload signed APK
         uses: actions/upload-artifact@v4
         with:
-          name: AlArrab-2.5.1-release-signed-apk
-          path: output/AlArrab-2.5.1-release-signed.apk
+          name: AlArrab-2.5.2-release-signed-apk
+          path: output/AlArrab-2.5.2-release-signed.apk
           if-no-files-found: error
           retention-days: 30
